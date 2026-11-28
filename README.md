@@ -51,16 +51,9 @@ This new extension is effectively the same as the original, but generic, designe
 The previous Duke Energy-specific extension will continue to work for the time being and is available for [download here](https://github.com/crash0verride11/aiodukeenergy/releases/download/latest/chrome-extension.zip), however I will no longer be maintaining it.
 
 ### Safari Extension
->Safari support requires a free developer account. I intend to eventually publish a Safari version of HA OAuth Assist to replace this integration-specific extension.
+>I intend to eventually publish a Safari version of HA OAuth Assist to replace this integration-specific extension. 
 
-1. Download the .zip of the [latest release](https://github.com/crash0verride11/aiodukeenergy/releases/latest) from aiodukeenergy-co, uncompress, and find the safari-extension folder.
-2. Open the project
-3. Set your free developer account as the Team in both Targets
-4. Build
-5. Enable the extension in Safari settings.
-6. Build the extension again.
-7. Enable access to all or the specific URL in the extension settings.
-8. Try to authenticate.
+The current integration specific extension needs updating to work with Duke and I don't intend to maintain it. The last version can be found on the [safari-extension](https://github.com/crash0verride11/aiodukeenergy/tree/safari-extension) branch of aiodukeenergy-co.
 
 ### Manual Authentication
 > On non-iOS devices, manually configuring the browser's user agent is required.
