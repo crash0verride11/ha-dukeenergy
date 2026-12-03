@@ -37,10 +37,8 @@ This new extension is effectively the same as the original, but generic, designe
 1. Install the extension
   - Chrome / Edge / other Chromium browsers:
     - Install [OAuth Assist for HA](https://chromewebstore.google.com/detail/oauth-assist-for-ha/mdoleppdlojmeeogmmocmjnkemecaofh) from the Chrome Web Store
-  - Firefox (store listing is under review; install manually until it's approved):
-    - Download the Firefox zip from the [latest release](https://github.com/crash0verride11/ha-oauth-assist/releases/latest/) page and extract it
-    - Go to about:debugging → Load Temporary Add-on and select a file in the extracted extension/ folder
-    > A manually loaded extension is tied to the folder location on your computer and may 'disappear' if you move the folder.
+  - Firefox:
+    - Install [OAuth Assist for HA](https://addons.mozilla.org/en-US/firefox/addon/oauth-assist-for-ha/) from Firefox Add-ons
 2. In a new tab, click the extension's icon to open its popup
 3. Select `Manage providers...`
 4. Download and import the [duke_ha-oauth-assist.json](https://github.com/crash0verride11/ha-dukeenergy/releases/latest/download/duke_ha-oauth-assist.json) provider profile
