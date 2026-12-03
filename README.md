@@ -43,7 +43,7 @@ This new extension is effectively the same as the original, but generic, designe
     > A manually loaded extension is tied to the folder location on your computer and may 'disappear' if you move the folder.
 2. In a new tab, click the extension's icon to open its popup
 3. Select `Manage providers...`
-4. Download and import the [duke_ha-oauth-assist.json](https://github.com/crash0verride11/ha-dukeenergy/blob/ha-dukeenergy-aio/resources/duke_ha-oauth-assist.json) provider profile
+4. Download and import the [duke_ha-oauth-assist.json](https://github.com/crash0verride11/ha-dukeenergy/releases/latest/download/duke_ha-oauth-assist.json) provider profile
 5. Enable the Duke provider profile
 6. Start the authentication process in Home Assistant
 
