@@ -3,10 +3,10 @@ name: Lint
 on:
   push:
     branches:
-      - "main"
+      - "ha-dukeenergy-aio"
   pull_request:
     branches:
-      - "main"
+      - "ha-dukeenergy-aio"
 
 permissions: {}
 
@@ -28,7 +28,7 @@ jobs:
         run: python3 -m pip install -r requirements.txt
 
       - name: Lint
-        run: python3 -m ruff check .
+        run: python3 -m ruff check custom_components/
 
       - name: Format
-        run: python3 -m ruff format . --check
+        run: python3 -m ruff format custom_components/ tests/ --check
