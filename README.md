@@ -45,10 +45,12 @@ This new extension is effectively the same as the original, but generic, designe
 5. Enable the Duke provider profile
 6. Start the authentication process in Home Assistant
 
-### Legacy Chrome Extension
+### Legacy Extensions
+
+#### Chrome Extension
 The previous Duke Energy-specific extension will continue to work for the time being and is available for [download here](https://github.com/crash0verride11/aiodukeenergy/releases/download/latest/chrome-extension.zip), however I will no longer be maintaining it.
 
-### Safari Extension
+#### Safari Extension
 >I intend to eventually publish a Safari version of HA OAuth Assist to replace this integration-specific extension. 
 
 The current integration specific extension needs updating to work with Duke and I don't intend to maintain it. The last version can be found on the [safari-extension](https://github.com/crash0verride11/aiodukeenergy/tree/safari-extension) branch of aiodukeenergy-co.
