@@ -14,6 +14,7 @@ import pytest
 from yarl import URL
 
 from homeassistant import config_entries
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
@@ -563,14 +564,26 @@ def _entry_with_meters(hass: HomeAssistant, meters: dict) -> MockConfigEntry:
         version=2,
         minor_version=2,
         data=_make_oauth_data(),
+        state=ConfigEntryState.LOADED,
     )
     entry.add_to_hass(hass)
+    entry.runtime_data = _mock_coordinator(meters)
+    return entry
+
+
+def _mock_coordinator(meters: dict) -> Mock:
+    """Return a stand-in coordinator reporting the given meters."""
     coordinator = Mock()
     coordinator.meter_info = meters
     coordinator.async_rebuild_costs = AsyncMock()
     coordinator.async_update_costs = AsyncMock()
-    entry.runtime_data = coordinator
-    return entry
+    return coordinator
+
+
+def _mock_unloaded(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Put the entry in the state HA leaves it in after an unload."""
+    entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    del entry.runtime_data
 
 
 _ELECTRIC_METER = {"123": MeterInfo("ELECTRIC", "src-1")}
@@ -836,7 +849,7 @@ async def test_options_flow_backfill_cancelled_by_unload(
     enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
-    """An unload cancels the entry-owned rebuild; the dialog offers a retry."""
+    """An unload cancels the rebuild; a retry waits for the entry to load."""
     entry = _entry_with_meters(hass, _ELECTRIC_METER)
     rebuild = entry.runtime_data.async_rebuild_costs
 
@@ -854,11 +867,67 @@ async def test_options_flow_backfill_cancelled_by_unload(
     assert result["type"] is FlowResultType.SHOW_PROGRESS
 
     await entry._async_process_on_unload(hass)
+    _mock_unloaded(hass, entry)
     result = await _finish_progress(hass, result)
 
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "save"
-    assert result["errors"] == {"base": "cost_rebuild_failed"}
+    assert result["errors"] == {"base": "cost_rebuild_not_loaded"}
+
+    # Retrying before the entry has loaded again reports the same.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"backfill_cost": True}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "cost_rebuild_not_loaded"}
+
+    # Once reloaded, the retry runs on the new coordinator.
+    entry.runtime_data = _mock_coordinator(_ELECTRIC_METER)
+    entry.mock_state(hass, ConfigEntryState.LOADED)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"backfill_cost": True}
+    )
+    result = await _finish_progress(hass, result)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    entry.runtime_data.async_rebuild_costs.assert_awaited_once()
+
+
+async def test_options_flow_save_while_not_loaded(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """Saving without backfill while unloaded keeps the settings for setup."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+    coordinator = entry.runtime_data
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _menu_select(hass, result["flow_id"], "123")
+    result = await _configure_meter(
+        hass, result["flow_id"], {"mode": "static", "price": 0.15}
+    )
+    _mock_unloaded(hass, entry)
+    result = await _save(hass, result["flow_id"])
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options["cost_meters"] == {"123": {"mode": "static", "price": 0.15}}
+    coordinator.async_update_costs.assert_not_called()
+
+
+async def test_options_flow_aborts_while_not_loaded(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """An entry that is not loaded has no meters to list: abort."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+    _mock_unloaded(hass, entry)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "not_loaded"
 
 
 async def test_options_flow_records_reenabled_meter(

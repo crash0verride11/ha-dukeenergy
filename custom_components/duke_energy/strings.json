@@ -96,10 +96,12 @@
       "entity_required": "Select a price entity, or choose a different cost source.",
       "price_required": "Enter a static price, or choose a different cost source.",
       "invalid_price": "The static price must be a positive number.",
-      "cost_rebuild_failed": "Your cost settings were saved, but historical costs could not be rebuilt. Check that each price entity is available, then try again, or save without backfill."
+      "cost_rebuild_failed": "Your cost settings were saved, but historical costs could not be rebuilt. Check that each price entity is available, then try again, or save without backfill.",
+      "cost_rebuild_not_loaded": "Your cost settings were saved, but historical costs could not be rebuilt because Duke Energy was not running (for example, while it reloads). Try again once it has loaded, or save without backfill."
     },
     "abort": {
-      "no_meters": "No supported electric or gas meters were found for this account."
+      "no_meters": "No supported electric or gas meters were found for this account.",
+      "not_loaded": "Duke Energy is not running. Cost tracking can be changed once it has loaded."
     },
     "progress": {
       "rebuild_cost": "Rebuilding historical costs from stored usage. This may take a moment."
