@@ -11,6 +11,7 @@ from aiohttp import ClientConnectorError, ClientResponseError
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers import device_registry as dr
 
 from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
@@ -18,11 +19,13 @@ from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
 from custom_components.duke_energy import (
     async_migrate_entry,
     async_remove_config_entry_device,
+    async_setup,
     async_setup_entry,
 )
 from custom_components.duke_energy.api import DukeEnergyAuth
 from custom_components.duke_energy.const import DOMAIN
 from custom_components.duke_energy.coordinator import DukeEnergyCoordinator, MeterInfo
+from custom_components.duke_energy.oauth import DukeEnergyOAuth2Implementation
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from .conftest import _make_id_token
@@ -441,3 +444,13 @@ async def test_remove_device_refused_while_not_loaded(
     assert (
         await async_remove_config_entry_device(hass, mock_config_entry, device) is False
     )
+
+
+async def test_setup_registers_oauth_implementation(hass: HomeAssistant) -> None:
+    """The OAuth implementation is registered once, when the integration loads."""
+    assert await async_setup(hass, {})
+
+    implementations = await config_entry_oauth2_flow.async_get_implementations(
+        hass, DOMAIN
+    )
+    assert isinstance(implementations[DOMAIN], DukeEnergyOAuth2Implementation)

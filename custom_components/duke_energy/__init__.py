@@ -16,6 +16,7 @@ from homeassistant.components.recorder.statistics import list_statistic_ids
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import aiohttp_client, config_entry_oauth2_flow
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 
 from .api import DukeEnergyAuth
@@ -26,6 +27,7 @@ from .oauth import DukeEnergyOAuth2Implementation
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.typing import ConfigType
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,15 +36,28 @@ _LOGGER = logging.getLogger(__name__)
 _EMAIL_TITLE = re.compile(r"[^\s()@•]+@[^\s()@•]+")
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -> bool:
-    """Set up Duke Energy from a config entry."""
-    # Register our OAuth implementation
+# Set up from config entries only; there is no YAML configuration.
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
+    """
+    Register the OAuth implementation, once per integration load.
+
+    Entries use it to refresh their tokens. Sign-in flows create their own
+    instance instead (see config_flow.py: async_step_pick_implementation),
+    since it holds the PKCE verifier and nonce for that one sign-in.
+    """
     config_entry_oauth2_flow.async_register_implementation(
         hass,
         DOMAIN,
         DukeEnergyOAuth2Implementation(hass),
     )
+    return True
 
+
+async def async_setup_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -> bool:
+    """Set up Duke Energy from a config entry."""
     # Check if this is an old entry that needs reauth
     if not entry.data.get("token"):
         msg = "Authentication method has changed. Please reauthenticate."
