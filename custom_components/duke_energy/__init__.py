@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import re
 from http import HTTPStatus
 from typing import TYPE_CHECKING
@@ -28,8 +27,6 @@ from .oauth import DukeEnergyOAuth2Implementation
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.typing import ConfigType
-
-_LOGGER = logging.getLogger(__name__)
 
 # The title this integration set itself: the bare account email. A masked
 # address contains "•" and does not match.

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from http import HTTPStatus
 from typing import TYPE_CHECKING
 
@@ -12,8 +11,6 @@ from aiohttp import ClientResponseError
 if TYPE_CHECKING:
     import aiohttp
     from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
-
-_LOGGER = logging.getLogger(__name__)
 
 
 class DukeEnergyAuth(AbstractDukeEnergyAuth):

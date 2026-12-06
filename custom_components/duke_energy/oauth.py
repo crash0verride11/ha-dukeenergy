@@ -50,6 +50,10 @@ class DukeEnergyOAuth2Implementation(LocalOAuth2ImplementationWithPkce):
             authorize_url=OAUTH2_AUTHORIZE,
             token_url=OAUTH2_TOKEN,
         )
+        # One per instance, like the PKCE verifier: a sign-in flow keeps its
+        # instance from the authorize URL to the code exchange, where the
+        # id_token must carry this nonce back (_check_nonce).
+        self._nonce = secrets.token_urlsafe(32)
 
     @property
     def name(self) -> str:
@@ -67,20 +71,42 @@ class DukeEnergyOAuth2Implementation(LocalOAuth2ImplementationWithPkce):
         data = {
             "scope": " ".join(OAUTH2_SCOPES),
             "auth0Client": AUTH0_CLIENT,
-            "nonce": secrets.token_urlsafe(32),
+            "nonce": self._nonce,
         }
         data.update(super().extra_authorize_data)
         return data
 
     async def async_resolve_external_data(self, external_data: Any) -> dict:
-        """Resolve external data to tokens, adjusting expiry for id_token."""
-        token = await super().async_resolve_external_data(external_data)
-        return self._adjust_token_expiry(token)
+        """Resolve external data to tokens, checking and adjusting the id_token."""
+        token = self._adjust_token_expiry(
+            await super().async_resolve_external_data(external_data)
+        )
+        self._check_nonce(token["id_token"])
+        return token
 
     async def async_refresh_token(self, token: dict) -> dict:
         """Refresh tokens, adjusting expiry for id_token."""
         new_token = await super().async_refresh_token(token)
         return self._adjust_token_expiry(new_token)
+
+    def _check_nonce(self, id_token: str) -> None:
+        """
+        Reject an id_token not issued for this sign-in's authorize request.
+
+        Auth0 echoes the authorize request's nonce in the id_token from the
+        code exchange. Refreshed id_tokens do not carry it, so refreshes are
+        not checked.
+
+        Raises:
+            InvalidIdTokenError: If the nonce is missing or does not match.
+
+        """
+        nonce = jwt.decode(id_token, options={"verify_signature": False}).get("nonce")
+        if not isinstance(nonce, str) or not secrets.compare_digest(
+            nonce.encode(), self._nonce.encode()
+        ):
+            msg = "id_token nonce does not match this sign-in"
+            raise InvalidIdTokenError(msg)
 
     def _adjust_token_expiry(self, token: dict) -> dict:
         """
