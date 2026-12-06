@@ -66,10 +66,14 @@ def _describe_request_error(err: BaseException) -> str:
     The coordinator logs only an UpdateFailed's message, not its chained
     cause, and a bare TimeoutError has no text at all.
     """
+    if isinstance(err, DukeEnergyBlockedError):
+        # The library's message already names the path, status and type.
+        return str(err)
     if isinstance(err, ContentTypeError):
         # A success status with a body that is not JSON: typically a CDN or
         # WAF page served instead of the API's answer. "HTTP 200" alone
-        # would read as though the request had worked.
+        # would read as though the request had worked. aiodukeenergy-co
+        # 1.5.2 reports this as DukeEnergyBlockedError; kept as a fallback.
         content_type = err.headers.get(hdrs.CONTENT_TYPE) if err.headers else None
         mimetype = (content_type or "").split(";")[0].strip() or "no content type"
         return f"HTTP {err.status} but not JSON: {mimetype}, likely a CDN refusal"
@@ -1445,15 +1449,9 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                 end_step,
             )
             try:
-                # Get data
-                with _translate_auth_errors():
-                    results = await self.api.get_energy_usage(
-                        meter["serialNum"],
-                        run_interval,
-                        run_period,
-                        start_step,
-                        end_step,
-                    )
+                results = await self._async_fetch_history_window(
+                    meter, run_interval, run_period, start_step, end_step
+                )
 
                 # Windows run newest first and do not overlap; should one
                 # ever repeat a read, the newer window's value is kept.
@@ -1494,6 +1492,30 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         # Oldest first: the caller accumulates the running sum in this order,
         # so it must not depend on how the windows or the API ordered reads.
         return dict(sorted(usage.items())), run_interval
+
+    async def _async_fetch_history_window(
+        self,
+        meter: dict[str, Any],
+        interval: str,
+        period: str,
+        start: datetime,
+        end: datetime,
+    ) -> dict[str, Any]:
+        """
+        Fetch one window of usage history.
+
+        A CDN refusal fails the poll as _translate_auth_errors would, but
+        names the meter and window like any other failed history request.
+        """
+        with _translate_auth_errors():
+            try:
+                return await self.api.get_energy_usage(
+                    meter["serialNum"], interval, period, start, end
+                )
+            except DukeEnergyBlockedError as err:
+                raise UpdateFailed(
+                    self._history_retry_msg(meter, start, end, err)
+                ) from err
 
     @staticmethod
     def _history_retry_msg(

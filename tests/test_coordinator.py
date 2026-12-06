@@ -882,6 +882,12 @@ async def test_history_rejected_range_ends_backfill(
             ContentTypeError(Mock(), (), status=200),
             "(HTTP 200 but not JSON: no content type, likely a CDN refusal)",
         ),
+        (
+            DukeEnergyBlockedError(
+                "Duke Energy request to /account/usage/graph blocked: 200 (text/html)"
+            ),
+            "(Duke Energy request to /account/usage/graph blocked: 200 (text/html))",
+        ),
     ],
     ids=[
         "401",
@@ -893,6 +899,7 @@ async def test_history_rejected_range_ends_backfill(
         "network",
         "html_page",
         "no_content_type",
+        "blocked",
     ],
 )
 async def test_history_outage_fails_poll_without_partial_import(
