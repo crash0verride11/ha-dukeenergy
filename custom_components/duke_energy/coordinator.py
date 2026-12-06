@@ -187,6 +187,19 @@ def _temperature_statistic_id(src_acct_id: str) -> str:
     return f"{DOMAIN}:account_{src_acct_id}{TEMPERATURE_SUFFIX}"
 
 
+# Device registry identifiers. Existing devices are keyed by these, so a copy
+# that drifted would orphan them, or let the device-removal hook approve
+# deleting a device that is still in use.
+def meter_device_identifier(serial_number: str) -> tuple[str, str]:
+    """Return the device registry identifier of a meter's device."""
+    return (DOMAIN, serial_number)
+
+
+def account_device_identifier(src_acct_id: str) -> tuple[str, str]:
+    """Return the device registry identifier of an account's device."""
+    return (DOMAIN, f"account_{src_acct_id}")
+
+
 @contextmanager
 def _translate_auth_errors() -> Iterator[None]:
     """

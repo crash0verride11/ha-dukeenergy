@@ -20,7 +20,12 @@ from homeassistant.helpers import device_registry as dr
 from .api import DukeEnergyAuth
 from .config_flow import mask_email
 from .const import DOMAIN, PLATFORMS
-from .coordinator import DukeEnergyConfigEntry, DukeEnergyCoordinator
+from .coordinator import (
+    DukeEnergyConfigEntry,
+    DukeEnergyCoordinator,
+    account_device_identifier,
+    meter_device_identifier,
+)
 from .oauth import DukeEnergyOAuth2Implementation, is_rejected_refresh
 
 if TYPE_CHECKING:
@@ -143,8 +148,8 @@ async def async_remove_config_entry_device(
     if entry.state is not ConfigEntryState.LOADED:
         return False
     coordinator = entry.runtime_data
-    in_use = {(DOMAIN, serial) for serial in coordinator.meter_info}
-    in_use |= {(DOMAIN, f"account_{src}") for src in coordinator.account_info}
+    in_use = {meter_device_identifier(s) for s in coordinator.meter_info}
+    in_use |= {account_device_identifier(a) for a in coordinator.account_info}
     return not device_entry.identifiers & in_use
 
 

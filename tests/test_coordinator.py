@@ -51,6 +51,8 @@ from custom_components.duke_energy.coordinator import (
     MeterInfo,
     _MeterSeries,
     _temperature_statistic_id,
+    account_device_identifier,
+    meter_device_identifier,
 )
 
 from .conftest import BILLING_CYCLES_PAYLOAD, StatsStore
@@ -1931,3 +1933,9 @@ def test_statistic_ids_match_stored_history() -> None:
     assert _temperature_statistic_id("src-2") == (
         "duke_energy:account_src-2_temperature"
     )
+
+
+def test_device_identifiers_match_registered_devices() -> None:
+    """Identifiers key existing devices; changing them would orphan devices."""
+    assert meter_device_identifier("123") == ("duke_energy", "123")
+    assert account_device_identifier("src-1") == ("duke_energy", "account_src-1")

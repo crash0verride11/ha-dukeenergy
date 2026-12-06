@@ -37,7 +37,8 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, STATUS_OPTIONS
+from .const import STATUS_OPTIONS
+from .coordinator import account_device_identifier, meter_device_identifier
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -228,7 +229,7 @@ async def async_setup_entry(
             )
             account_device = device_registry.async_get_or_create(
                 config_entry_id=entry.entry_id,
-                identifiers={(DOMAIN, f"account_{info.src_acct_id}")},
+                identifiers={account_device_identifier(info.src_acct_id)},
                 name=f"Duke Energy Account {account_number}",
                 manufacturer="Duke Energy",
             )
@@ -252,7 +253,7 @@ async def async_setup_entry(
         service = info.service_type.capitalize()
         meter_device = device_registry.async_get_or_create(
             config_entry_id=entry.entry_id,
-            identifiers={(DOMAIN, serial_number)},
+            identifiers={meter_device_identifier(serial_number)},
             name=f"Duke Energy {service} {serial_number}",
             manufacturer="Duke Energy",
             model=f"{service} meter",
@@ -290,7 +291,9 @@ class DukeEnergyMeterEntity(CoordinatorEntity["DukeEnergyCoordinator"], SensorEn
         super().__init__(coordinator)
         self._serial_number = serial_number
         self._attr_unique_id = f"{entry.entry_id}_{serial_number}_{key}"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, serial_number)})
+        self._attr_device_info = DeviceInfo(
+            identifiers={meter_device_identifier(serial_number)}
+        )
 
 
 class DukeEnergyAccountEntity(CoordinatorEntity["DukeEnergyCoordinator"], SensorEntity):
@@ -310,7 +313,7 @@ class DukeEnergyAccountEntity(CoordinatorEntity["DukeEnergyCoordinator"], Sensor
         self._src_acct_id = src_acct_id
         self._attr_unique_id = f"{entry.entry_id}_account_{src_acct_id}_{key}"
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"account_{src_acct_id}")}
+            identifiers={account_device_identifier(src_acct_id)}
         )
 
 
