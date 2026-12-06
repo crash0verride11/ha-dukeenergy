@@ -1400,7 +1400,8 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
 
         Duke Energy provides hourly data all the way back to ~3 years.
 
-        Returns a tuple of (usage, interval) where interval is "HOURLY" or "DAILY".
+        Returns a tuple of (usage, interval): usage keyed by read start, oldest
+        first, and interval "HOURLY" or "DAILY".
         """
         tz = await dt_util.async_get_time_zone(_DUKE_TZ)
         lookback = timedelta(days=30)
@@ -1447,7 +1448,10 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                         end_step,
                     )
 
-                usage = {**results["data"], **usage}
+                # Windows run newest first and do not overlap; should one
+                # ever repeat a read, the newer window's value is kept.
+                for read_start, reading in results["data"].items():
+                    usage.setdefault(read_start, reading)
 
                 for missing in results["missing"]:
                     _LOGGER.debug("Missing data: %s", missing)
@@ -1480,7 +1484,9 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                 ) from err
 
         _LOGGER.debug("Got %s meter usage reads", len(usage))
-        return usage, run_interval
+        # Oldest first: the caller accumulates the running sum in this order,
+        # so it must not depend on how the windows or the API ordered reads.
+        return dict(sorted(usage.items())), run_interval
 
     @staticmethod
     def _history_retry_msg(

@@ -574,6 +574,38 @@ async def test_gas_consumption_resumes_across_noon_offset(
     assert [r["sum"] for r in rows] == pytest.approx([20.0, 21.5, 24.0])
 
 
+async def test_consumption_sum_follows_time_not_response_order(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Reads the API returns out of order still sum oldest first."""
+    freezer.move_to(datetime(2026, 6, 15, 6, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    hours = [datetime(2026, 6, 14, hour, tzinfo=_ET) for hour in (1, 2, 3)]
+    _usage_by_serial(
+        mock_api_with_meters,
+        {
+            "123": {
+                hours[2]: {"energy": 3.0, "temperature": 70},
+                hours[0]: {"energy": 1.0, "temperature": 70},
+                hours[1]: {"energy": 2.0, "temperature": 70},
+            }
+        },
+    )
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success is True
+    _, inserted = _call_for(stats_store, _CONSUMPTION_ID)
+    assert [s["start"] for s in inserted] == hours
+    assert [s["sum"] for s in inserted] == pytest.approx([1.0, 3.0, 6.0])
+
+
 async def test_gas_baseline_kept_when_home_timezone_is_east_of_eastern(
     recorder_mock: object,
     hass: HomeAssistant,
