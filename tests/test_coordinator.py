@@ -11,7 +11,8 @@ from zoneinfo import ZoneInfo
 from freezegun.api import FrozenDateTimeFactory
 
 from aiodukeenergy_co import DukeEnergyAuthError, DukeEnergyBlockedError
-from aiohttp import ClientConnectorError, ClientResponseError
+from aiohttp import ClientConnectorError, ClientResponseError, ContentTypeError
+from multidict import CIMultiDict, CIMultiDictProxy
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import (
     StatisticData,
@@ -866,8 +867,33 @@ async def test_history_rejected_range_ends_backfill(
         (ClientResponseError(Mock(), (), status=408), "(HTTP 408)"),
         (TimeoutError(), "(timed out)"),
         (ClientConnectorError(Mock(), OSError("dns")), "(ClientConnectorError: "),
+        (
+            ContentTypeError(
+                Mock(),
+                (),
+                status=200,
+                headers=CIMultiDictProxy(
+                    CIMultiDict({"Content-Type": "text/html; charset=utf-8"})
+                ),
+            ),
+            "(HTTP 200 but not JSON: text/html, likely a CDN refusal)",
+        ),
+        (
+            ContentTypeError(Mock(), (), status=200),
+            "(HTTP 200 but not JSON: no content type, likely a CDN refusal)",
+        ),
     ],
-    ids=["401", "403", "5xx", "429", "408", "timeout", "network"],
+    ids=[
+        "401",
+        "403",
+        "5xx",
+        "429",
+        "408",
+        "timeout",
+        "network",
+        "html_page",
+        "no_content_type",
+    ],
 )
 async def test_history_outage_fails_poll_without_partial_import(
     hass: HomeAssistant,

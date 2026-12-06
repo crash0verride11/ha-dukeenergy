@@ -13,7 +13,7 @@ from math import isfinite
 from typing import Any, cast
 
 from aiodukeenergy_co import DukeEnergy, DukeEnergyAuthError, DukeEnergyBlockedError
-from aiohttp import ClientError, ClientResponseError
+from aiohttp import ClientError, ClientResponseError, ContentTypeError, hdrs
 from homeassistant.components.recorder import (
     get_instance,  # pyright: ignore[reportPrivateImportUsage]
 )
@@ -66,6 +66,13 @@ def _describe_request_error(err: BaseException) -> str:
     The coordinator logs only an UpdateFailed's message, not its chained
     cause, and a bare TimeoutError has no text at all.
     """
+    if isinstance(err, ContentTypeError):
+        # A success status with a body that is not JSON: typically a CDN or
+        # WAF page served instead of the API's answer. "HTTP 200" alone
+        # would read as though the request had worked.
+        content_type = err.headers.get(hdrs.CONTENT_TYPE) if err.headers else None
+        mimetype = (content_type or "").split(";")[0].strip() or "no content type"
+        return f"HTTP {err.status} but not JSON: {mimetype}, likely a CDN refusal"
     if isinstance(err, ClientResponseError):
         return f"HTTP {err.status}"
     if isinstance(err, TimeoutError):
