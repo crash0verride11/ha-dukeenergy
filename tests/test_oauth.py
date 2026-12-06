@@ -7,7 +7,9 @@ import time
 import jwt
 import pytest
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
+
+from aiohttp import ClientResponseError
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.config_entry_oauth2_flow import (
@@ -17,6 +19,7 @@ from homeassistant.helpers.config_entry_oauth2_flow import (
 from custom_components.duke_energy.oauth import (
     DukeEnergyOAuth2Implementation,
     InvalidIdTokenError,
+    is_rejected_refresh,
 )
 
 from .conftest import _make_id_token
@@ -142,3 +145,22 @@ async def test_nonce_fixed_per_sign_in(hass: HomeAssistant) -> None:
 
     assert implementation.extra_authorize_data["nonce"] == first
     assert DukeEnergyOAuth2Implementation(hass).extra_authorize_data["nonce"] != first
+
+
+@pytest.mark.parametrize(
+    ("status", "rejected"),
+    [
+        (400, True),
+        (401, True),
+        (403, True),
+        (408, False),
+        (429, False),
+        (500, False),
+        (503, False),
+    ],
+)
+def test_is_rejected_refresh(status: int, rejected: bool) -> None:  # noqa: FBT001
+    """A 4xx means reauth, except 408/429 (busy); a 5xx is worth retrying."""
+    err = ClientResponseError(Mock(), (), status=status)
+
+    assert is_rejected_refresh(err) is rejected

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 from aiodukeenergy_co import DukeEnergy
@@ -22,7 +21,7 @@ from .api import DukeEnergyAuth
 from .config_flow import mask_email
 from .const import DOMAIN, PLATFORMS
 from .coordinator import DukeEnergyConfigEntry, DukeEnergyCoordinator
-from .oauth import DukeEnergyOAuth2Implementation
+from .oauth import DukeEnergyOAuth2Implementation, is_rejected_refresh
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -67,17 +66,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -
     )
     session = config_entry_oauth2_flow.OAuth2Session(hass, entry, implementation)
 
-    # Only a rejected refresh (4xx) or an unusable id_token is an auth
-    # failure; a network or Auth0 outage should retry setup, not prompt reauth.
-    # 408 and 429 are 4xx but describe a busy endpoint, not a bad token.
+    # Only a rejected refresh or an unusable id_token is an auth failure; a
+    # busy endpoint or an outage should retry setup, not prompt reauth.
     try:
         await session.async_ensure_token_valid()
     except ClientResponseError as err:
-        if (
-            HTTPStatus.BAD_REQUEST <= err.status < HTTPStatus.INTERNAL_SERVER_ERROR
-            and err.status
-            not in (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
-        ):
+        if is_rejected_refresh(err):
             raise ConfigEntryAuthFailed from err
         raise ConfigEntryNotReady from err
     except (ClientError, TimeoutError) as err:

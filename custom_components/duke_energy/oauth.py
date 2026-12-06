@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import secrets
 import time
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 import jwt
@@ -13,6 +14,7 @@ from homeassistant.helpers.config_entry_oauth2_flow import (
 )
 
 if TYPE_CHECKING:
+    from aiohttp import ClientResponseError
     from homeassistant.core import HomeAssistant
 
 from .const import (
@@ -26,6 +28,20 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def is_rejected_refresh(err: ClientResponseError) -> bool:
+    """
+    Return whether a failed token refresh means the sign-in is no longer valid.
+
+    A 4xx is Auth0 rejecting the refresh token: reauth. The exceptions are
+    408 and 429, which describe a busy endpoint rather than a bad token; they
+    and a 5xx are worth retrying. Setup and polling both decide by this.
+    """
+    return (
+        HTTPStatus.BAD_REQUEST <= err.status < HTTPStatus.INTERNAL_SERVER_ERROR
+        and err.status not in (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
+    )
 
 
 class InvalidIdTokenError(ValueError):
