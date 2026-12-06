@@ -101,20 +101,21 @@ wheels = [
 
 [[package]]
 name = "aiodukeenergy-co"
-version = "1.5.0"
+version = "1.5.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp", version = "3.11.16", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13.2'" },
     { name = "aiohttp", version = "3.13.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13.2' and python_full_version < '3.14.2'" },
     { name = "aiohttp", version = "3.13.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14.2'" },
     { name = "pyjwt" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
     { name = "yarl", version = "1.18.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13.2'" },
     { name = "yarl", version = "1.22.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13.2' and python_full_version < '3.14.2'" },
     { name = "yarl", version = "1.23.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14.2'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/16/df/afa625ad87d622c2f5d596d4a011c27481ad8723b4f38d84cde16d8e8f32/aiodukeenergy_co-1.5.0.tar.gz", hash = "sha256:6a592ef581b556b80ef4d0a273fd8dd26fe596aee57eb9cb5bd2ba4843875711", size = 22091, upload-time = "2026-11-26T18:35:36.428Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f0/56/f77ee1a96e375b06c977c2c38d1969a75f1fb5d8b81ddd53fe4af589f86e/aiodukeenergy_co-1.5.2.tar.gz", hash = "sha256:36ce90322031401b9096ff98ac8df2c6906b6a35a008a7c79d4c1fcec2186848", size = 24968, upload-time = "2026-12-06T18:32:29.109Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8e/88/0d732724af029cfc83d6e30c4dffc5cef254424cde24e737ae9d00523060/aiodukeenergy_co-1.5.0-py3-none-any.whl", hash = "sha256:64341749f83cf038f0779c9702b782dbc63a7c1f693487c249446791b10cbf4b", size = 22417, upload-time = "2026-11-26T18:35:35.206Z" },
+    { url = "https://files.pythonhosted.org/packages/74/96/898bb210a9e5b9f505a61ca497069c5bd33f2b085f79da3eee111339563f/aiodukeenergy_co-1.5.2-py3-none-any.whl", hash = "sha256:4a0ec7a8566fa86eb44f760fc7fc8212091f0dfacb6b940991c1a05b6a26005e", size = 24475, upload-time = "2026-12-06T18:32:28.156Z" },
 ]
 
 [[package]]
@@ -1754,7 +1755,7 @@ dev = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "aiodukeenergy-co", specifier = "==1.5.0" },
+    { name = "aiodukeenergy-co", specifier = "==1.5.2" },
     { name = "freezegun", specifier = ">=1.5" },
     { name = "pyjwt", specifier = ">=2.8" },
     { name = "pytest", specifier = ">=8.3" },
