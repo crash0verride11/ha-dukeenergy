@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from http import HTTPStatus
 from math import isfinite
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 from zoneinfo import ZoneInfo
 
 from aiodukeenergy_co import DukeEnergy, DukeEnergyAuthError, DukeEnergyBlockedError
@@ -57,7 +57,22 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
-_SUPPORTED_METER_TYPES = ("ELECTRIC", "GAS")
+
+class _ServiceType(NamedTuple):
+    """What the integration knows about one Duke service type."""
+
+    interval: str  # one reading per hour ("HOURLY") or per day ("DAILY")
+    period: str  # the graph period Duke pairs with that interval
+
+
+# Per-service-type facts, looked up only here. Electric is read hourly and gas
+# daily; the interval decides both how history is requested and how each
+# reading is priced. A meter type is supported exactly when it has an entry.
+_SERVICE_TYPES: dict[str, _ServiceType] = {
+    "ELECTRIC": _ServiceType(interval="HOURLY", period="DAY"),
+    "GAS": _ServiceType(interval="DAILY", period="WEEK"),
+}
+_SUPPORTED_METER_TYPES = tuple(_SERVICE_TYPES)
 
 
 def _describe_request_error(err: BaseException) -> str:
@@ -786,7 +801,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     if await self._async_update_cost(
                         cost_config=cost_config,
                         series=_MeterSeries.for_meter(service_type, serial_number),
-                        interval="DAILY" if service_type == "GAS" else "HOURLY",
+                        interval=_SERVICE_TYPES[service_type].interval,
                         src_acct_id=info.src_acct_id,
                         do_backfill=rebuild or pending_backfill,
                         reenabled=serial_number in reenabled,
@@ -1453,12 +1468,8 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         )
         _LOGGER.debug("Data lookup range: %s - %s", start, end)
 
-        if meter["serviceType"] == "GAS":
-            run_interval = "DAILY"
-            run_period = "WEEK"
-        else:
-            run_interval = "HOURLY"
-            run_period = "DAY"
+        service = _SERVICE_TYPES[meter["serviceType"]]
+        run_interval, run_period = service.interval, service.period
 
         start_step = max(end - lookback, start)
         end_step = end
