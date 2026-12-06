@@ -13,8 +13,10 @@ from homeassistant.components.recorder import (
     get_instance,  # pyright: ignore[reportPrivateImportUsage]
 )
 from homeassistant.components.recorder.statistics import list_statistic_ids
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import aiohttp_client, config_entry_oauth2_flow
+from homeassistant.helpers import device_registry as dr
 
 from .api import DukeEnergyAuth
 from .config_flow import mask_email
@@ -116,6 +118,28 @@ async def async_migrate_entry(
 async def async_unload_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_config_entry_device(
+    _hass: HomeAssistant,
+    entry: DukeEnergyConfigEntry,
+    device_entry: dr.DeviceEntry,
+) -> bool:
+    """
+    Allow deleting a meter or account device Duke no longer reports.
+
+    Meters are discovered at setup, so one Duke has dropped (a meter swap, a
+    closed account) leaves its device behind. Devices still in use are
+    refused, as setup would recreate them, and so is every device while the
+    entry is not loaded and the current meters are unknown. Statistics are
+    not tied to devices and are kept.
+    """
+    if entry.state is not ConfigEntryState.LOADED:
+        return False
+    coordinator = entry.runtime_data
+    in_use = {(DOMAIN, serial) for serial in coordinator.meter_info}
+    in_use |= {(DOMAIN, f"account_{src}") for src in coordinator.account_info}
+    return not device_entry.identifiers & in_use
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -> None:
