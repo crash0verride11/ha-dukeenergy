@@ -132,6 +132,42 @@ class MeterInfo:
     src_acct_id: str
 
 
+# Statistic ID suffixes. The IDs key stored history, so they are built only
+# by _MeterSeries and _temperature_statistic_id; diagnostics counts by these.
+CONSUMPTION_SUFFIX = "_energy_consumption"
+COST_SUFFIX = "_energy_cost"
+TEMPERATURE_SUFFIX = "_temperature"
+
+
+@dataclass(slots=True, frozen=True)
+class _MeterSeries:
+    """
+    A meter's statistic IDs and the display-name prefix of its statistics.
+
+    Build it with for_meter only: a second copy of the ID format that drifted
+    would silently start a new series instead of extending the stored one.
+    """
+
+    consumption_id: str
+    cost_id: str
+    name_prefix: str
+
+    @classmethod
+    def for_meter(cls, service_type: str, serial_number: str) -> "_MeterSeries":
+        """Return the series names for a meter of the given service type."""
+        base = f"{DOMAIN}:{service_type.lower()}_{serial_number}"
+        return cls(
+            consumption_id=base + CONSUMPTION_SUFFIX,
+            cost_id=base + COST_SUFFIX,
+            name_prefix=f"Duke Energy {service_type.capitalize()} {serial_number}",
+        )
+
+
+def _temperature_statistic_id(src_acct_id: str) -> str:
+    """Return an account's temperature statistic ID."""
+    return f"{DOMAIN}:account_{src_acct_id}{TEMPERATURE_SUFFIX}"
+
+
 @contextmanager
 def _translate_auth_errors() -> Iterator[None]:
     """
@@ -429,8 +465,8 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     serial_number, src_acct_id, monthly_accounts_seen, bill_cycle_starts
                 )
 
-                id_prefix = f"{meter['serviceType'].lower()}_{serial_number}"
-                consumption_statistic_id = f"{DOMAIN}:{id_prefix}_energy_consumption"
+                series = _MeterSeries.for_meter(meter["serviceType"], serial_number)
+                consumption_statistic_id = series.consumption_id
                 self._statistic_ids.add(consumption_statistic_id)
                 supported_meter_count += 1
                 _LOGGER.debug(
@@ -511,13 +547,10 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                         )
                     )
 
-                name_prefix = (
-                    f"Duke Energy {meter['serviceType'].capitalize()} {serial_number}"
-                )
                 consumption_metadata = StatisticMetaData(
                     mean_type=StatisticMeanType.NONE,
                     has_sum=True,
-                    name=f"{name_prefix} Consumption",
+                    name=f"{series.name_prefix} Consumption",
                     source=DOMAIN,
                     statistic_id=consumption_statistic_id,
                     unit_class=EnergyConverter.UNIT_CLASS
@@ -552,7 +585,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     continue
                 temp_accounts_seen.add(account_number)
 
-                temperature_statistic_id = f"{DOMAIN}:account_{src_acct_id}_temperature"
+                temperature_statistic_id = _temperature_statistic_id(src_acct_id)
                 self._statistic_ids.add(temperature_statistic_id)
 
                 last_temp_stat = await get_instance(self.hass).async_add_executor_job(
@@ -748,10 +781,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     service_type = info.service_type
                     if await self._async_update_cost(
                         cost_config=cost_config,
-                        id_prefix=f"{service_type.lower()}_{serial_number}",
-                        name_prefix=(
-                            f"Duke Energy {service_type.capitalize()} {serial_number}"
-                        ),
+                        series=_MeterSeries.for_meter(service_type, serial_number),
                         interval="DAILY" if service_type == "GAS" else "HOURLY",
                         src_acct_id=info.src_acct_id,
                         do_backfill=rebuild or pending_backfill,
@@ -936,8 +966,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         self,
         *,
         cost_config: dict[str, Any],
-        id_prefix: str,
-        name_prefix: str,
+        series: _MeterSeries,
         interval: str,
         src_acct_id: str,
         do_backfill: bool,
@@ -965,7 +994,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             return False
         if mode == "sensor" and not entity_id:
             if do_backfill:
-                msg = f"No price entity configured for {id_prefix}"
+                msg = f"No price entity configured for {series.name_prefix}"
                 raise ValueError(msg)
             return False
 
@@ -973,16 +1002,14 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             await self._async_backfill_cost(
                 entity_id=entity_id,
                 static_price=static_price,
-                id_prefix=id_prefix,
-                name_prefix=name_prefix,
+                series=series,
                 interval=interval,
             )
             return True
         return await self._async_add_cost_statistics(
             entity_id=entity_id,
             static_price=static_price,
-            id_prefix=id_prefix,
-            name_prefix=name_prefix,
+            series=series,
             interval=interval,
             src_acct_id=src_acct_id,
             reenabled=reenabled,
@@ -1025,8 +1052,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         *,
         entity_id: str | None,
         static_price: float | None,
-        id_prefix: str,
-        name_prefix: str,
+        series: _MeterSeries,
         interval: str,
         src_acct_id: str,
         reenabled: bool,
@@ -1058,8 +1084,8 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
 
         Returns whether any cost rows were written.
         """
-        consumption_statistic_id = f"{DOMAIN}:{id_prefix}_energy_consumption"
-        cost_statistic_id = f"{DOMAIN}:{id_prefix}_energy_cost"
+        consumption_statistic_id = series.consumption_id
+        cost_statistic_id = series.cost_id
         self._statistic_ids.add(cost_statistic_id)
 
         # Resume the running sum from the last recorded cost point and append
@@ -1159,8 +1185,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             # re-enabled meter at the current bill cycle instead.
             samples = [s for s in samples if s[1].timestamp() >= flat_start]
         written = self._write_cost_statistics(
-            cost_statistic_id=cost_statistic_id,
-            name_prefix=name_prefix,
+            series=series,
             samples=samples,
             price_map=price_map,
             pre_history_price=pre_history_price,
@@ -1172,8 +1197,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
     def _write_cost_statistics(  # noqa: PLR0913
         self,
         *,
-        cost_statistic_id: str,
-        name_prefix: str,
+        series: _MeterSeries,
         samples: Iterable[tuple[datetime, datetime, float]],
         price_map: _PriceMap,
         pre_history_price: float | None,
@@ -1203,27 +1227,25 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             )
 
         _LOGGER.debug(
-            "%s %s statistics for %s", log_verb, len(cost_statistics), cost_statistic_id
+            "%s %s statistics for %s", log_verb, len(cost_statistics), series.cost_id
         )
         if cost_statistics:
             async_add_external_statistics(
                 self.hass,
-                self._cost_metadata(cost_statistic_id, name_prefix),
+                self._cost_metadata(series),
                 cost_statistics,
             )
             self._stats_queued = True
         return len(cost_statistics)
 
-    def _cost_metadata(
-        self, cost_statistic_id: str, name_prefix: str
-    ) -> StatisticMetaData:
+    def _cost_metadata(self, series: _MeterSeries) -> StatisticMetaData:
         """Return the metadata for a meter's cost statistic."""
         return StatisticMetaData(
             mean_type=StatisticMeanType.NONE,
             has_sum=True,
-            name=f"{name_prefix} Cost",
+            name=f"{series.name_prefix} Cost",
             source=DOMAIN,
-            statistic_id=cost_statistic_id,
+            statistic_id=series.cost_id,
             unit_class=None,
             unit_of_measurement=self.hass.config.currency or "USD",
         )
@@ -1233,8 +1255,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         *,
         entity_id: str | None,
         static_price: float | None,
-        id_prefix: str,
-        name_prefix: str,
+        series: _MeterSeries,
         interval: str,
     ) -> None:
         """
@@ -1250,8 +1271,8 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         The sum is rebuilt from zero across the whole series, overwriting any
         incremental cost rows.
         """
-        consumption_statistic_id = f"{DOMAIN}:{id_prefix}_energy_consumption"
-        cost_statistic_id = f"{DOMAIN}:{id_prefix}_energy_cost"
+        consumption_statistic_id = series.consumption_id
+        cost_statistic_id = series.cost_id
 
         # Read at hourly resolution so the stored starts come back exactly as
         # written (top-of-hour for electric, noon for gas) — a "day" period would
@@ -1320,8 +1341,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             if row.get("state") is not None
         )
         self._write_cost_statistics(
-            cost_statistic_id=cost_statistic_id,
-            name_prefix=name_prefix,
+            series=series,
             samples=samples,
             price_map=price_map,
             pre_history_price=earliest_price,

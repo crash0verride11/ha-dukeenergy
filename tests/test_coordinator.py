@@ -46,7 +46,12 @@ from custom_components.duke_energy.const import (
     STATUS_RECORDING,
 )
 from custom_components.duke_energy import coordinator as coordinator_module
-from custom_components.duke_energy.coordinator import DukeEnergyCoordinator, MeterInfo
+from custom_components.duke_energy.coordinator import (
+    DukeEnergyCoordinator,
+    MeterInfo,
+    _MeterSeries,
+    _temperature_statistic_id,
+)
 
 from .conftest import BILLING_CYCLES_PAYLOAD, StatsStore
 
@@ -1911,3 +1916,18 @@ async def test_cost_first_enable_without_price_history_starts_at_bill_cycle(
         inside.timestamp(),
         reading_ts.timestamp(),
     ]
+
+
+def test_statistic_ids_match_stored_history() -> None:
+    """IDs and names key stored history; changing them would start new series."""
+    assert _MeterSeries.for_meter("GAS", "456") == _MeterSeries(
+        consumption_id="duke_energy:gas_456_energy_consumption",
+        cost_id="duke_energy:gas_456_energy_cost",
+        name_prefix="Duke Energy Gas 456",
+    )
+    assert _MeterSeries.for_meter("ELECTRIC", "123").consumption_id == (
+        "duke_energy:electric_123_energy_consumption"
+    )
+    assert _temperature_statistic_id("src-2") == (
+        "duke_energy:account_src-2_temperature"
+    )
