@@ -11,7 +11,7 @@ This is a fork of [hunterjm](https://github.com/hunterjm/ha-dukeenergy)'s work w
 - Account and meter entities:
   - Account entities: Update progress (`Status`), when the integration last polled (`Last updated`) and will next poll (`Next scheduled update`), `Cost last bill cycle`, `Cost this time last year`, `Bill balance`, `Bill due date`, `Bill status`
   - Meter entities: When each meter last received new data (`Last changed`), `Usage last bill cycle`, `Usage this bill cycle`,  `Usage this time last year`
-- Authentication: both manual sign-in without an extension, and a new generic extension, HA OAuth Assist, for Chrome and Firefox
+- Authentication: both manual sign-in without an extension, and a new generic extension, OAuth Assist for HA, for Chrome and Firefox
 - Background first usage history retrieval — devices appear right away and the `Status` entity tracks the download
 - Privacy — the entry title is a masked email and logs no longer show your email, address, or sign-in tokens
 
@@ -30,7 +30,7 @@ In November 2025, Duke Energy migrated their API authentication to use Auth0 whi
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=crash0verride11&repository=ha-dukeenergy&category=integration)
 
-### HA OAuth Assist (Chrome and Firefox extensions)
+### OAuth Assist for HA (Chrome and Firefox extensions)
 
 This new extension is effectively the same as the original, but generic, designed for use across multiple authentication platforms. Future extension development will be focused on this one moving forward.
 
@@ -51,7 +51,7 @@ This new extension is effectively the same as the original, but generic, designe
 The previous Duke Energy-specific extension will continue to work for the time being and is available for [download here](https://github.com/crash0verride11/aiodukeenergy/releases/download/latest/chrome-extension.zip), however I will no longer be maintaining it.
 
 #### Safari Extension
->I intend to eventually publish a Safari version of HA OAuth Assist to replace this integration-specific extension. 
+>I intend to eventually publish a Safari version of OAuth Assist for HA to replace this integration-specific extension. 
 
 The current integration specific extension needs updating to work with Duke and I don't intend to maintain it. The last version can be found on the [safari-extension](https://github.com/crash0verride11/aiodukeenergy/tree/safari-extension) branch of aiodukeenergy-co.
 
