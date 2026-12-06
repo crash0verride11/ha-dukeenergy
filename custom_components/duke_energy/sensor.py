@@ -6,7 +6,7 @@ One account device per Duke Energy account, holding:
 - ``status`` ("Status"): the integration's current update phase
   (fetching / recording / complete / failed).
 - ``last_duke_poll`` ("Last updated"): when Duke Energy was last polled.
-- ``next_poll_time`` ("Next scheduled update"): when the next poll is due.
+- ``next_duke_poll`` ("Next scheduled update"): when the next poll is due.
 - ``cost_last_bill_cycle`` / ``cost_last_year``: the account-wide bill
   amounts from the monthly usage summary.
 
@@ -158,6 +158,46 @@ BILLING_SENSORS: tuple[DukeEnergyBillingSensorDescription, ...] = (
 )
 
 
+@dataclass(frozen=True, kw_only=True)
+class DukeEnergyPollSensorDescription(SensorEntityDescription):
+    """Describes an account sensor reporting the integration's polling."""
+
+    value_fn: Callable[[DukeEnergyCoordinator], str | datetime | None]
+
+
+POLL_SENSORS: tuple[DukeEnergyPollSensorDescription, ...] = (
+    # "recording" means statistics are queued but not yet committed by the
+    # recorder, so the energy dashboard can't see them until "complete"; on
+    # an initial 3-year load that can take many minutes.
+    DukeEnergyPollSensorDescription(
+        key="status",
+        translation_key="status",
+        device_class=SensorDeviceClass.ENUM,
+        options=STATUS_OPTIONS,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:database-check",
+        value_fn=lambda coordinator: coordinator.status,
+    ),
+    # The last poll attempt, successful or not.
+    DukeEnergyPollSensorDescription(
+        key="last_duke_poll",
+        translation_key="last_duke_poll",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:database-refresh",
+        value_fn=lambda coordinator: coordinator.last_poll_time,
+    ),
+    DukeEnergyPollSensorDescription(
+        key="next_duke_poll",
+        translation_key="next_duke_poll",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:database-clock",
+        value_fn=lambda coordinator: coordinator.next_poll_time,
+    ),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: DukeEnergyConfigEntry,
@@ -193,14 +233,9 @@ async def async_setup_entry(
                 manufacturer="Duke Energy",
             )
             account_device_ids[info.src_acct_id] = account_device.id
-            entities.append(
-                DukeEnergyStatusSensor(coordinator, entry, info.src_acct_id)
-            )
-            entities.append(
-                DukeEnergyLastPollSensor(coordinator, entry, info.src_acct_id)
-            )
-            entities.append(
-                DukeEnergyNextPollSensor(coordinator, entry, info.src_acct_id)
+            entities.extend(
+                DukeEnergyPollSensor(coordinator, entry, info.src_acct_id, description)
+                for description in POLL_SENSORS
             )
             entities.extend(
                 DukeEnergyAccountCostSensor(
@@ -279,99 +314,45 @@ class DukeEnergyAccountEntity(CoordinatorEntity["DukeEnergyCoordinator"], Sensor
         )
 
 
-class DukeEnergyStatusSensor(DukeEnergyAccountEntity):
+class _PollHealthEntity:
     """
-    The integration's current update phase (account-wide).
+    Mixin for sensors that report polling health.
 
-    ``recording`` means statistics are queued but not yet committed by the
-    recorder, so they are not visible to the energy dashboard until the
-    status flips to ``complete`` — on an initial 3-year load that can take
-    many minutes.
+    They describe failed polls, so they stay available through them instead of
+    following the coordinator's last result. List it before the entity base.
     """
 
-    _attr_device_class = SensorDeviceClass.ENUM
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_translation_key = "status"
-    _attr_options = STATUS_OPTIONS
-    _attr_icon = "mdi:database-check"
+    @property
+    def available(self) -> bool:
+        """Stay available on a failed poll."""
+        return True
+
+
+class DukeEnergyPollSensor(_PollHealthEntity, DukeEnergyAccountEntity):
+    """An account-wide sensor reporting the integration's polling."""
+
+    entity_description: DukeEnergyPollSensorDescription
 
     def __init__(
         self,
         coordinator: DukeEnergyCoordinator,
         entry: DukeEnergyConfigEntry,
         src_acct_id: str,
+        description: DukeEnergyPollSensorDescription,
     ) -> None:
         """Initialize on the account device."""
-        super().__init__(coordinator, entry, src_acct_id, "status")
+        self.entity_description = description
+        super().__init__(coordinator, entry, src_acct_id, description.key)
 
     @property
-    def available(self) -> bool:
-        """Report polling health, so never go unavailable on a failed poll."""
-        return True
-
-    @property
-    def native_value(self) -> str | None:
-        """Return the current update phase."""
-        return self.coordinator.status
+    def native_value(self) -> str | datetime | None:
+        """Return this sensor's value from the coordinator."""
+        return self.entity_description.value_fn(self.coordinator)
 
 
-class DukeEnergyLastPollSensor(DukeEnergyAccountEntity):
-    """When the integration last polled Duke Energy (account-wide)."""
-
-    _attr_device_class = SensorDeviceClass.TIMESTAMP
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_translation_key = "last_duke_poll"
-    _attr_icon = "mdi:database-refresh"
-
-    def __init__(
-        self,
-        coordinator: DukeEnergyCoordinator,
-        entry: DukeEnergyConfigEntry,
-        src_acct_id: str,
-    ) -> None:
-        """Initialize on the account device."""
-        super().__init__(coordinator, entry, src_acct_id, "last_duke_poll")
-
-    @property
-    def available(self) -> bool:
-        """Report polling health, so never go unavailable on a failed poll."""
-        return True
-
-    @property
-    def native_value(self) -> datetime | None:
-        """Return the time of the last poll attempt."""
-        return self.coordinator.last_poll_time
-
-
-class DukeEnergyNextPollSensor(DukeEnergyAccountEntity):
-    """When the integration will next poll Duke Energy (account-wide)."""
-
-    _attr_device_class = SensorDeviceClass.TIMESTAMP
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_translation_key = "next_duke_poll"
-    _attr_icon = "mdi:database-clock"
-
-    def __init__(
-        self,
-        coordinator: DukeEnergyCoordinator,
-        entry: DukeEnergyConfigEntry,
-        src_acct_id: str,
-    ) -> None:
-        """Initialize on the account device."""
-        super().__init__(coordinator, entry, src_acct_id, "next_duke_poll")
-
-    @property
-    def available(self) -> bool:
-        """Report polling health, so never go unavailable on a failed poll."""
-        return True
-
-    @property
-    def native_value(self) -> datetime | None:
-        """Return the time the next poll is scheduled for."""
-        return self.coordinator.next_poll_time
-
-
-class DukeEnergyLastChangeSensor(DukeEnergyMeterEntity, RestoreSensor):
+class DukeEnergyLastChangeSensor(
+    _PollHealthEntity, DukeEnergyMeterEntity, RestoreSensor
+):
     """When this meter last had new consumption statistics written."""
 
     _attr_device_class = SensorDeviceClass.TIMESTAMP
@@ -387,11 +368,6 @@ class DukeEnergyLastChangeSensor(DukeEnergyMeterEntity, RestoreSensor):
         """Initialize with no restored value yet."""
         super().__init__(coordinator, entry, serial_number, "last_meter_change")
         self._restored_value: datetime | None = None
-
-    @property
-    def available(self) -> bool:
-        """Report polling health, so never go unavailable on a failed poll."""
-        return True
 
     async def async_added_to_hass(self) -> None:
         """Restore the last known value as a fallback across restarts."""
