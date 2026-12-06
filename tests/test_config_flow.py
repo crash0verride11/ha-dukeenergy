@@ -892,3 +892,17 @@ async def test_options_flow_records_reenabled_meter(
     )
     result = await _save(hass, result["flow_id"])
     assert entry.options["cost_reenabled"] == []
+
+
+async def test_options_flow_aborts_without_meters(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """An account with no supported meters has nothing to price: abort."""
+    entry = _entry_with_meters(hass, {})
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "no_meters"

@@ -33,12 +33,13 @@ from homeassistant.helpers.selector import (
 from yarl import URL
 
 from .const import DOMAIN
-from .coordinator import _SUPPORTED_METER_TYPES, DukeEnergyConfigEntry
 from .oauth import DukeEnergyOAuth2Implementation, InvalidIdTokenError
 
 if TYPE_CHECKING:
     import asyncio
     from collections.abc import Mapping
+
+    from .coordinator import DukeEnergyConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -315,12 +316,11 @@ class DukeEnergyOptionsFlow(OptionsFlow):
         """Show the meter menu and route to the chosen meter or to Save."""
         if not hasattr(self, "_meters"):
             # Setup registers the meters before the entry loads, so this needs
-            # no Duke request.
+            # no Duke request. meter_info holds supported meters only.
             coordinator = self.config_entry.runtime_data
             self._meters = {
                 serial: info.service_type
                 for serial, info in coordinator.meter_info.items()
-                if info.service_type in _SUPPORTED_METER_TYPES
             }
             if not self._meters:
                 return self.async_abort(reason="no_meters")
