@@ -4,6 +4,7 @@
   "categories": ["energy.meters_monitoring"],
   "codeowners": ["@crash0verride11"],
   "config_flow": true,
+  "connectivity": ["cloud"],
   "dependencies": ["recorder"],
   "documentation": "https://github.com/crash0verride11/ha-dukeenergy",
   "integration_type": "service",
@@ -11,5 +12,5 @@
   "issue_tracker": "https://github.com/crash0verride11/ha-dukeenergy/issues",
   "loggers": ["aiodukeenergy_co"],
   "requirements": ["aiodukeenergy-co>=1.5.0"],
-  "version": "2.2.4"
+  "version": "2.2.5"
 }
