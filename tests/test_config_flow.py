@@ -196,6 +196,69 @@ async def test_oauth_create_entry_aborts_on_missing_user_id(
     assert result["reason"] == "oauth_error"
 
 
+@pytest.mark.parametrize(
+    "id_token",
+    [
+        "not-a-jwt",
+        _make_id_token({"internal_identifier": 12345}),
+        _make_id_token({"internal_identifier": None}),
+    ],
+    ids=["undecodable", "numeric_user_id", "null_user_id"],
+)
+async def test_oauth_create_entry_aborts_on_unusable_claims(
+    hass: HomeAssistant,
+    id_token: str,
+) -> None:
+    """An undecodable token or a non-string user ID aborts, not crashes."""
+    result = await _make_flow(hass).async_oauth_create_entry(_make_oauth_data(id_token))
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "oauth_error"
+
+
+async def test_oauth_create_entry_ignores_non_string_email(
+    hass: HomeAssistant,
+    mock_setup_entry: AsyncMock,
+) -> None:
+    """A non-string email claim falls back to the generic title."""
+    id_token = _make_id_token({"email": None})
+
+    result = await _make_flow(hass).async_oauth_create_entry(_make_oauth_data(id_token))
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Duke Energy"
+
+
+async def test_unusable_id_token_from_exchange_aborts(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """A token response without an id_token aborts instead of 'Unknown error'."""
+    token = _make_oauth_data()["token"]
+    del token["id_token"]
+
+    # Patch the base exchange so the implementation's own id_token check runs.
+    with patch(
+        "homeassistant.helpers.config_entry_oauth2_flow"
+        ".LocalOAuth2ImplementationWithPkce.async_resolve_external_data",
+        return_value=token,
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"next_step_id": "auth"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"code": "auth-code", "state": "state"}
+        )
+        result = await hass.config_entries.flow.async_configure(result["flow_id"])
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "oauth_error"
+
+
 # ---------------------------------------------------------------------------
 # Flow-manager tests — drive the full async_init / async_configure path so
 # deduplication, result-dict shape, and the reauth success path are covered.

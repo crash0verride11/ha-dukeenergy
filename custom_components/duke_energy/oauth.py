@@ -28,6 +28,15 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 
+class InvalidIdTokenError(ValueError):
+    """
+    A token response's id_token is missing or unusable.
+
+    A ValueError, so setup and api.py treat it as an auth failure (reauth);
+    the config flow catches it to abort instead of failing unhandled.
+    """
+
+
 class DukeEnergyOAuth2Implementation(LocalOAuth2ImplementationWithPkce):
     """Duke Energy OAuth2 implementation using mobile app credentials."""
 
@@ -82,24 +91,24 @@ class DukeEnergyOAuth2Implementation(LocalOAuth2ImplementationWithPkce):
         tokens, we must refresh before the id_token expires.
 
         Raises:
-            ValueError: If id_token is missing or cannot be decoded.
+            InvalidIdTokenError: If id_token is missing or cannot be decoded.
 
         """
         id_token = token.get("id_token")
         if not id_token:
             msg = "No id_token in token response"
-            raise ValueError(msg)
+            raise InvalidIdTokenError(msg)
 
         try:
             payload = jwt.decode(id_token, options={"verify_signature": False})
         except jwt.DecodeError as err:
             msg = f"Failed to decode id_token: {err}"
-            raise ValueError(msg) from err
+            raise InvalidIdTokenError(msg) from err
 
         exp = payload.get("exp")
         if not exp:
             msg = "No exp claim in id_token"
-            raise ValueError(msg)
+            raise InvalidIdTokenError(msg)
 
         # Set expires_at to the id_token's expiry time
         token["expires_at"] = float(exp)

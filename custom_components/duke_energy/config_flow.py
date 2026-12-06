@@ -34,7 +34,7 @@ from yarl import URL
 
 from .const import DOMAIN
 from .coordinator import _SUPPORTED_METER_TYPES, DukeEnergyConfigEntry
-from .oauth import DukeEnergyOAuth2Implementation
+from .oauth import DukeEnergyOAuth2Implementation, InvalidIdTokenError
 
 if TYPE_CHECKING:
     import asyncio
@@ -227,21 +227,39 @@ class DukeEnergyOAuth2FlowHandler(
             return self.async_show_form(step_id="reauth_confirm")
         return await self.async_step_user()
 
+    async def async_step_creation(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """
+        Exchange the code for tokens, aborting on an unusable id_token.
+
+        Both sign-in paths end here. The base step only handles timeouts and
+        HTTP errors; the implementation's id_token check would otherwise
+        surface as an unhandled "Unknown error".
+        """
+        try:
+            return await super().async_step_creation(user_input)
+        except InvalidIdTokenError:
+            _LOGGER.exception("Duke Energy returned an unusable ID token")
+            return self.async_abort(reason="oauth_error")
+
     async def async_oauth_create_entry(self, data: dict[str, Any]) -> ConfigFlowResult:
         """Create an entry for the flow."""
         # Extract user info from id_token
         try:
             id_token = data["token"]["id_token"]
-            token_data = jwt.decode(id_token, options={"verify_signature": False})
-            user_id = token_data.get("internal_identifier", "").lower()
-            email = token_data.get("email", "").lower()
-        except (KeyError, ValueError):
+            claims = jwt.decode(id_token, options={"verify_signature": False})
+        except (KeyError, jwt.PyJWTError):
             _LOGGER.exception("Failed to decode ID token")
             return self.async_abort(reason="oauth_error")
 
-        if not user_id:
+        user_id = claims.get("internal_identifier")
+        if not isinstance(user_id, str) or not user_id:
             _LOGGER.error("No internal_identifier in ID token claims")
             return self.async_abort(reason="oauth_error")
+        user_id = user_id.lower()
+        email = claims.get("email")
+        email = email.lower() if isinstance(email, str) else ""
 
         await self.async_set_unique_id(user_id)
         if self.source == SOURCE_REAUTH:
