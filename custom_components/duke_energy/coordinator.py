@@ -358,7 +358,12 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
 
         @callback
         def _trigger_refresh(_now: datetime) -> None:
-            self.hass.async_create_task(self.async_refresh())
+            # Owned by the entry, so unloading cancels a poll still running
+            # (a reload would otherwise leave it writing alongside the new
+            # coordinator) and HA shutdown does not wait out a backfill.
+            self.config_entry.async_create_background_task(
+                self.hass, self.async_refresh(), name="duke_energy_scheduled_refresh"
+            )
 
         self._unsub_scheduled = async_track_point_in_time(
             self.hass, _trigger_refresh, next_poll_time

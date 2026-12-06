@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import time
@@ -765,6 +766,36 @@ async def test_options_flow_backfill_failure_reported(
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert rebuild.await_count == 2
+
+
+async def test_options_flow_backfill_cancelled_by_unload(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """An unload cancels the entry-owned rebuild; the dialog offers a retry."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+    rebuild = entry.runtime_data.async_rebuild_costs
+
+    async def _hang() -> None:
+        await asyncio.Event().wait()
+
+    rebuild.side_effect = _hang
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _menu_select(hass, result["flow_id"], "123")
+    result = await _configure_meter(
+        hass, result["flow_id"], {"mode": "static", "price": 0.15}
+    )
+    result = await _save(hass, result["flow_id"], backfill=True)
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+
+    await entry._async_process_on_unload(hass)
+    result = await _finish_progress(hass, result)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "save"
+    assert result["errors"] == {"base": "cost_rebuild_failed"}
 
 
 async def test_options_flow_records_reenabled_meter(

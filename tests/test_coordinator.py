@@ -972,6 +972,48 @@ async def test_refresh_in_flight_at_shutdown_does_not_reschedule(
     assert coordinator._unsub_scheduled is None
 
 
+async def test_unload_cancels_scheduled_poll_in_flight(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A timer-started poll belongs to the entry, so unloading cancels it."""
+    freezer.move_to(datetime(2026, 6, 15, 6, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    first = coordinator.next_poll_time
+    assert first is not None
+
+    started = asyncio.Event()
+    cancelled = False
+
+    async def _hang() -> dict:
+        nonlocal cancelled
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        return {}
+
+    mock_api_with_meters.get_meters.side_effect = _hang
+    freezer.move_to(first + timedelta(seconds=1))
+    async_fire_time_changed(hass)
+    async with asyncio.timeout(1):
+        await started.wait()
+
+    await mock_config_entry._async_process_on_unload(hass)
+
+    assert cancelled
+    # The cancelled poll's finally did not re-arm the timer.
+    assert coordinator._unsub_scheduled is None
+
+
 async def test_cost_incremental_electric(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,

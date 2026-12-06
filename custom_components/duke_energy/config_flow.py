@@ -450,7 +450,10 @@ class DukeEnergyOptionsFlow(OptionsFlow):
                     name="duke_energy_cost_update",
                 )
                 return await self.async_step_finish()
-            self._rebuild_task = self.hass.async_create_task(
+            # Owned by the entry, so a reload cancels it rather than leaving
+            # the old coordinator writing costs beside the new one.
+            self._rebuild_task = self.config_entry.async_create_background_task(
+                self.hass,
                 self.config_entry.runtime_data.async_rebuild_costs(),
                 name="duke_energy_cost_rebuild",
             )
@@ -489,6 +492,12 @@ class DukeEnergyOptionsFlow(OptionsFlow):
                 progress_task=task,
             )
         self._rebuild_task = None
+        if task.cancelled():
+            # The entry unloaded mid-rebuild. result() would raise
+            # CancelledError into this step; offer a retry instead.
+            _LOGGER.warning("Duke Energy cost backfill was cancelled")
+            self._rebuild_failed = True
+            return self.async_show_progress_done(next_step_id="save")
         try:
             task.result()
         except Exception:
