@@ -12,17 +12,30 @@ from freezegun.api import FrozenDateTimeFactory
 
 from aiodukeenergy_co import DukeEnergyAuthError, DukeEnergyBlockedError
 from aiohttp import ClientConnectorError, ClientResponseError
-from homeassistant.components.recorder.models import StatisticMeanType
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.models import (
+    StatisticData,
+    StatisticMeanType,
+    StatisticMetaData,
+)
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    statistics_during_period,
+)
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import UnitOfEnergy, UnitOfTemperature, UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
 
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
+)
+from pytest_homeassistant_custom_component.components.recorder.common import (
+    async_wait_recording_done,
 )
 
 from custom_components.duke_energy.const import (
@@ -557,6 +570,78 @@ async def test_gas_consumption_resumes_across_noon_offset(
     ]
     rows = stats_store.data[gas_id]
     assert [r["sum"] for r in rows] == pytest.approx([20.0, 21.5, 24.0])
+
+
+async def test_gas_baseline_kept_when_home_timezone_is_east_of_eastern(
+    recorder_mock: object,
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_gas_meter: AsyncMock,
+) -> None:
+    """
+    The stored baseline day is not added again under a non-Eastern HA zone.
+
+    Uses the real recorder: daily rows sit at noon ET, and a "day" query
+    re-buckets them to midnight in HA's own zone. With HA on UTC, that
+    bucket starts before Duke's midnight-ET read for the same day, which
+    used to re-add the baseline day on top of a sum that already held it.
+    """
+    await hass.config.async_set_time_zone("UTC")
+    mock_config_entry.add_to_hass(hass)
+    # The real recorder rejects the fixture's "src-2" in a statistic ID.
+    mock_api_with_gas_meter.get_meters.return_value["456"]["account"]["srcAcctId"] = (
+        "2002"
+    )
+    gas_id = "duke_energy:gas_456_energy_consumption"
+    today = dt_util.now(_ET).date()
+    days = [
+        datetime.combine(today - timedelta(days=back), time.min, tzinfo=_ET)
+        for back in (3, 2, 1)
+    ]
+    async_add_external_statistics(
+        hass,
+        StatisticMetaData(
+            mean_type=StatisticMeanType.NONE,
+            has_sum=True,
+            name="Duke Energy Gas 456 Consumption",
+            source=DOMAIN,
+            statistic_id=gas_id,
+            unit_class="volume",
+            unit_of_measurement=UnitOfVolume.CENTUM_CUBIC_FEET,
+        ),
+        [StatisticData(start=days[0] + timedelta(hours=12), state=2.0, sum=20.0)],
+    )
+    await async_wait_recording_done(hass)
+    _usage_by_serial(
+        mock_api_with_gas_meter,
+        {
+            "456": {
+                days[0]: {"energy": 3.0, "temperature": 68},  # baseline, kept
+                days[1]: {"energy": 1.5, "temperature": 68},
+                days[2]: {"energy": 2.5, "temperature": 68},
+            }
+        },
+    )
+    coordinator = DukeEnergyCoordinator(
+        hass, mock_api_with_gas_meter, mock_config_entry
+    )
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    await async_wait_recording_done(hass)
+
+    assert coordinator.last_update_success is True
+    stored = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        days[0],
+        None,
+        {gas_id},
+        "hour",
+        None,
+        {"sum"},
+    )
+    assert [row["sum"] for row in stored[gas_id]] == pytest.approx([20.0, 21.5, 24.0])
 
 
 async def test_temperature_daily_rows_at_noon(

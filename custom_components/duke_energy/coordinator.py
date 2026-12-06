@@ -439,13 +439,18 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     if not usage:
                         _LOGGER.debug("No recent usage data. Skipping update")
                         continue
+                    # The "hour" period returns stored rows as written (gas:
+                    # one per day, at noon ET). A "day" period would regroup
+                    # them by midnight in HA's own zone, and east of Eastern
+                    # that bucket starts before Duke's read for the same day,
+                    # so the baseline day would be added twice.
                     stats = await get_instance(self.hass).async_add_executor_job(
                         statistics_during_period,
                         self.hass,
                         min(usage.keys()),
                         None,
                         {consumption_statistic_id},
-                        "hour" if interval == "HOURLY" else "day",
+                        "hour",
                         None,
                         {"sum"},
                     )
@@ -469,15 +474,18 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                 consumption_statistics = []
 
                 for start, data in usage.items():
+                    stat_start = self._stat_start(start, interval)
+                    # Compare where the row is stored (noon for daily gas),
+                    # not Duke's midnight read time.
                     if (
                         last_stats_time is not None
-                        and start.timestamp() <= last_stats_time
+                        and stat_start.timestamp() <= last_stats_time
                     ):
                         continue
                     consumption_sum += data["energy"]
                     consumption_statistics.append(
                         StatisticData(
-                            start=self._stat_start(start, interval),
+                            start=stat_start,
                             state=data["energy"],
                             sum=consumption_sum,
                         )
