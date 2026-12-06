@@ -177,8 +177,9 @@ async def test_update(
 
     assert coordinator.last_update_success is True
     assert mock_api_with_meters.get_meters.call_count == 2
-    _, incremental_stats = _call_for(stats_store, consumption_id)
-    assert incremental_stats == []
+    # Nothing new to write, so no second insert: an empty one would only
+    # queue a recorder job that rewrites the metadata.
+    assert len(_inserts_for(stats_store, consumption_id)) == 1
 
 
 async def test_blocked_request_fails_poll_without_reauth(
@@ -1223,8 +1224,7 @@ async def test_cost_unpriced_interval_omitted(
     await hass.async_block_till_done()
 
     assert coordinator.last_update_success is True
-    _, statistics = _call_for(stats_store, "duke_energy:electric_123_energy_cost")
-    assert statistics == []
+    assert _inserts_for(stats_store, "duke_energy:electric_123_energy_cost") == []
 
 
 async def test_cost_gap_carried_forward(

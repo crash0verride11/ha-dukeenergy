@@ -533,10 +533,12 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     len(consumption_statistics),
                     consumption_statistic_id,
                 )
-                async_add_external_statistics(
-                    self.hass, consumption_metadata, consumption_statistics
-                )
+                # Only with rows: an empty write still queues a recorder job
+                # that just rewrites the metadata, on every poll.
                 if consumption_statistics:
+                    async_add_external_statistics(
+                        self.hass, consumption_metadata, consumption_statistics
+                    )
                     self._stats_queued = True
                     if has_yesterday_data:
                         # Only the newest day counts as a change: every
@@ -600,10 +602,10 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     len(temperature_statistics),
                     temperature_statistic_id,
                 )
-                async_add_external_statistics(
-                    self.hass, temperature_metadata, temperature_statistics
-                )
                 if temperature_statistics:
+                    async_add_external_statistics(
+                        self.hass, temperature_metadata, temperature_statistics
+                    )
                     self._stats_queued = True
 
                 # --- End temperature statistic addition
@@ -1203,12 +1205,12 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         _LOGGER.debug(
             "%s %s statistics for %s", log_verb, len(cost_statistics), cost_statistic_id
         )
-        async_add_external_statistics(
-            self.hass,
-            self._cost_metadata(cost_statistic_id, name_prefix),
-            cost_statistics,
-        )
         if cost_statistics:
+            async_add_external_statistics(
+                self.hass,
+                self._cost_metadata(cost_statistic_id, name_prefix),
+                cost_statistics,
+            )
             self._stats_queued = True
         return len(cost_statistics)
 
