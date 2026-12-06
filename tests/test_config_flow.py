@@ -906,3 +906,24 @@ async def test_options_flow_aborts_without_meters(
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "no_meters"
+
+
+@pytest.mark.parametrize(
+    ("service_type", "unit"),
+    [("ELECTRIC", "$/kWh"), ("GAS", "$/CCF")],
+)
+async def test_options_flow_price_unit_follows_service_type(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+    service_type: str,
+    unit: str,
+) -> None:
+    """A meter's price is asked for per its usage unit."""
+    entry = _entry_with_meters(hass, {"123": MeterInfo(service_type, "src-1")})
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _menu_select(hass, result["flow_id"], "123")
+
+    assert result["step_id"] == "meter"
+    assert result["description_placeholders"]["unit"] == unit

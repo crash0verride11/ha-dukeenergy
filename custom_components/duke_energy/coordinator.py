@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from http import HTTPStatus
 from math import isfinite
-from typing import Any, NamedTuple, cast
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from aiodukeenergy_co import DukeEnergy, DukeEnergyAuthError, DukeEnergyBlockedError
@@ -33,9 +33,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
-    UnitOfEnergy,
     UnitOfTemperature,
-    UnitOfVolume,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
@@ -45,10 +43,10 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 from homeassistant.util import dt as dt_util
-from homeassistant.util.unit_conversion import EnergyConverter
 
 from .const import (
     DOMAIN,
+    SERVICE_TYPES,
     STATUS_COMPLETE,
     STATUS_FAILED,
     STATUS_FETCHING,
@@ -58,21 +56,8 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 
-class _ServiceType(NamedTuple):
-    """What the integration knows about one Duke service type."""
-
-    interval: str  # one reading per hour ("HOURLY") or per day ("DAILY")
-    period: str  # the graph period Duke pairs with that interval
-
-
-# Per-service-type facts, looked up only here. Electric is read hourly and gas
-# daily; the interval decides both how history is requested and how each
-# reading is priced. A meter type is supported exactly when it has an entry.
-_SERVICE_TYPES: dict[str, _ServiceType] = {
-    "ELECTRIC": _ServiceType(interval="HOURLY", period="DAY"),
-    "GAS": _ServiceType(interval="DAILY", period="WEEK"),
-}
-_SUPPORTED_METER_TYPES = tuple(_SERVICE_TYPES)
+# A meter type is supported exactly when SERVICE_TYPES describes it.
+_SUPPORTED_METER_TYPES = tuple(SERVICE_TYPES)
 
 
 def _describe_request_error(err: BaseException) -> str:
@@ -585,12 +570,8 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     name=f"{series.name_prefix} Consumption",
                     source=DOMAIN,
                     statistic_id=consumption_statistic_id,
-                    unit_class=EnergyConverter.UNIT_CLASS
-                    if meter["serviceType"] == "ELECTRIC"
-                    else "volume",
-                    unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR
-                    if meter["serviceType"] == "ELECTRIC"
-                    else UnitOfVolume.CENTUM_CUBIC_FEET,
+                    unit_class=SERVICE_TYPES[meter["serviceType"]].unit_class,
+                    unit_of_measurement=SERVICE_TYPES[meter["serviceType"]].unit,
                 )
 
                 _LOGGER.debug(
@@ -814,7 +795,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     if await self._async_update_cost(
                         cost_config=cost_config,
                         series=_MeterSeries.for_meter(service_type, serial_number),
-                        interval=_SERVICE_TYPES[service_type].interval,
+                        interval=SERVICE_TYPES[service_type].interval,
                         src_acct_id=info.src_acct_id,
                         do_backfill=rebuild or pending_backfill,
                         reenabled=serial_number in reenabled,
@@ -1481,7 +1462,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         )
         _LOGGER.debug("Data lookup range: %s - %s", start, end)
 
-        service = _SERVICE_TYPES[meter["serviceType"]]
+        service = SERVICE_TYPES[meter["serviceType"]]
         run_interval, run_period = service.interval, service.period
 
         start_step = max(end - lookback, start)

@@ -32,7 +32,7 @@ from homeassistant.helpers.selector import (
 )
 from yarl import URL
 
-from .const import DOMAIN
+from .const import DOMAIN, SERVICE_TYPES
 from .oauth import DukeEnergyOAuth2Implementation, InvalidIdTokenError
 
 if TYPE_CHECKING:
@@ -280,7 +280,10 @@ class DukeEnergyOAuth2FlowHandler(
 
 # Expected price unit per meter service type, surfaced in the form so users
 # enter (or pick a sensor for) a rate that multiplies cleanly against usage.
-_EXPECTED_UNIT = {"ELECTRIC": "$/kWh", "GAS": "$/CCF"}
+def _price_unit(service_type: str) -> str:
+    """Return the unit a meter's price is entered in, e.g. "$/kWh"."""
+    return f"$/{SERVICE_TYPES[service_type].unit}"
+
 
 # Menu sentinel that finishes the flow instead of routing to a meter.
 _SAVE = "save"
@@ -363,7 +366,7 @@ class DukeEnergyOptionsFlow(OptionsFlow):
         if mode == "sensor":
             detail = config.get("entity_id", "?")
         elif mode == "static":
-            unit = _EXPECTED_UNIT.get(service_type, "")
+            unit = _price_unit(service_type)
             detail = f"{config.get('price')} {unit}".strip()
         else:
             detail = "Off"
@@ -432,7 +435,7 @@ class DukeEnergyOptionsFlow(OptionsFlow):
                         min=0,
                         step="any",
                         mode=NumberSelectorMode.BOX,
-                        unit_of_measurement=_EXPECTED_UNIT.get(service_type, ""),
+                        unit_of_measurement=_price_unit(service_type),
                     )
                 ),
             }
@@ -443,7 +446,7 @@ class DukeEnergyOptionsFlow(OptionsFlow):
             errors=errors,
             description_placeholders={
                 "meter": f"{service_type.capitalize()} meter {serial}",
-                "unit": _EXPECTED_UNIT.get(service_type, ""),
+                "unit": _price_unit(service_type),
             },
         )
 

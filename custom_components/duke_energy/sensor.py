@@ -31,13 +31,12 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorEntityDescription,
 )
-from homeassistant.const import UnitOfEnergy, UnitOfVolume
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import STATUS_OPTIONS
+from .const import SERVICE_TYPES, STATUS_OPTIONS
 from .coordinator import account_device_identifier, meter_device_identifier
 
 if TYPE_CHECKING:
@@ -405,13 +404,10 @@ class DukeEnergyMeterUsageSensor(DukeEnergyMeterEntity):
         """Initialize with the meter's service-type unit."""
         self.entity_description = description
         super().__init__(coordinator, entry, serial_number, description.key)
-        if info.service_type == "GAS":
-            self._attr_device_class = SensorDeviceClass.GAS
-            self._attr_native_unit_of_measurement = UnitOfVolume.CENTUM_CUBIC_FEET
-            self._attr_suggested_unit_of_measurement = UnitOfVolume.CENTUM_CUBIC_FEET
-        else:
-            self._attr_device_class = SensorDeviceClass.ENERGY
-            self._attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+        service = SERVICE_TYPES[info.service_type]
+        self._attr_device_class = service.device_class
+        self._attr_native_unit_of_measurement = service.unit
+        self._attr_suggested_unit_of_measurement = service.suggested_unit
 
     @property
     def native_value(self) -> float | None:

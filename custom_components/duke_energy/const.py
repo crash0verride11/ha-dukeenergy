@@ -1,10 +1,52 @@
 """Constants for the Duke Energy integration."""
 
-from homeassistant.const import Platform
+from typing import NamedTuple
+
+from homeassistant.components.sensor import SensorDeviceClass
+from homeassistant.const import Platform, UnitOfEnergy, UnitOfVolume
+from homeassistant.util.unit_conversion import EnergyConverter, VolumeConverter
 
 DOMAIN = "duke_energy"
 
 PLATFORMS = [Platform.SENSOR]
+
+
+class ServiceType(NamedTuple):
+    """What the integration knows about one Duke service type."""
+
+    interval: str  # one reading per hour ("HOURLY") or per day ("DAILY")
+    period: str  # the graph period Duke pairs with that interval
+    # Usage unit, for the consumption statistic and the usage sensors; prices
+    # are entered per this unit ("$/kWh", "$/CCF").
+    unit: str
+    unit_class: str  # the consumption statistic's recorder unit class
+    device_class: SensorDeviceClass  # the usage sensors' device class
+    # The usage sensors' suggested unit. Gas suggests CCF, keeping Duke's
+    # unit rather than letting HA convert it for the unit system.
+    suggested_unit: str | None
+
+
+# Per-service-type facts, looked up only here. Electric is read hourly and gas
+# daily; the interval decides both how history is requested and how each
+# reading is priced. A meter type is supported exactly when it has an entry.
+SERVICE_TYPES: dict[str, ServiceType] = {
+    "ELECTRIC": ServiceType(
+        interval="HOURLY",
+        period="DAY",
+        unit=UnitOfEnergy.KILO_WATT_HOUR,
+        unit_class=EnergyConverter.UNIT_CLASS,
+        device_class=SensorDeviceClass.ENERGY,
+        suggested_unit=None,
+    ),
+    "GAS": ServiceType(
+        interval="DAILY",
+        period="WEEK",
+        unit=UnitOfVolume.CENTUM_CUBIC_FEET,
+        unit_class=VolumeConverter.UNIT_CLASS,
+        device_class=SensorDeviceClass.GAS,
+        suggested_unit=UnitOfVolume.CENTUM_CUBIC_FEET,
+    ),
+}
 
 # Update-phase values surfaced by the account Status sensor (see sensor.py).
 # "recording" means statistics are queued but the recorder has not committed
