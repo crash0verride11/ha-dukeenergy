@@ -14,7 +14,7 @@ from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from aiodukeenergy_co import DukeEnergy, DukeEnergyAuthError, DukeEnergyBlockedError
-from aiohttp import ClientError, ClientResponseError, ContentTypeError, hdrs
+from aiohttp import ClientError, ClientResponseError
 from homeassistant.components.recorder import (
     get_instance,  # pyright: ignore[reportPrivateImportUsage]
 )
@@ -70,14 +70,6 @@ def _describe_request_error(err: BaseException) -> str:
     if isinstance(err, DukeEnergyBlockedError):
         # The library's message already names the path, status and type.
         return str(err)
-    if isinstance(err, ContentTypeError):
-        # A success status with a body that is not JSON: typically a CDN or
-        # WAF page served instead of the API's answer. "HTTP 200" alone
-        # would read as though the request had worked. aiodukeenergy-co
-        # 1.5.2 reports this as DukeEnergyBlockedError; kept as a fallback.
-        content_type = err.headers.get(hdrs.CONTENT_TYPE) if err.headers else None
-        mimetype = (content_type or "").split(";")[0].strip() or "no content type"
-        return f"HTTP {err.status} but not JSON: {mimetype}, likely a CDN refusal"
     if isinstance(err, ClientResponseError):
         return f"HTTP {err.status}"
     if isinstance(err, TimeoutError):
