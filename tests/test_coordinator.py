@@ -42,7 +42,9 @@ from custom_components.duke_energy.const import (
     DOMAIN,
     STATUS_FAILED,
     STATUS_FETCHING,
+    STATUS_RECORDING,
 )
+from custom_components.duke_energy import coordinator as coordinator_module
 from custom_components.duke_energy.coordinator import DukeEnergyCoordinator, MeterInfo
 
 from .conftest import BILLING_CYCLES_PAYLOAD, StatsStore
@@ -1012,6 +1014,54 @@ async def test_unload_cancels_scheduled_poll_in_flight(
     assert cancelled
     # The cancelled poll's finally did not re-arm the timer.
     assert coordinator._unsub_scheduled is None
+
+
+async def test_recorder_that_never_commits_fails_the_poll(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recorder wait that never resolves fails the poll and reschedules."""
+    monkeypatch.setattr(
+        coordinator_module, "_RECORDER_FLUSH_TIMEOUT", timedelta(milliseconds=10)
+    )
+    # Never resolve the SynchronizeTask's future.
+    stats_store.recorder.queue_task = Mock()
+    mock_config_entry.add_to_hass(hass)
+    _set_cost_meters(hass, mock_config_entry, {"123": {"mode": "static", "price": 0.1}})
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success is False
+    assert isinstance(coordinator.last_exception, UpdateFailed)
+    assert coordinator.status == STATUS_FAILED
+    assert coordinator.next_poll_time is not None
+    assert not coordinator._cost_lock.locked()
+
+
+async def test_recorder_wait_timeout_keeps_recording_status(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The background status flip gives up quietly if nothing commits."""
+    monkeypatch.setattr(
+        coordinator_module, "_RECORDER_FLUSH_TIMEOUT", timedelta(milliseconds=10)
+    )
+    stats_store.recorder.queue_task = Mock()
+    mock_config_entry.add_to_hass(hass)
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+    coordinator.status = STATUS_RECORDING
+
+    await coordinator._async_wait_for_recorder()
+
+    assert coordinator.status == STATUS_RECORDING
 
 
 async def test_cost_incremental_electric(

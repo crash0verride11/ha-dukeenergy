@@ -106,6 +106,10 @@ _CYCLE_START_MAX_AGE_DAYS = 28
 # poll's fetch used to cover. Older usage is priced only by a backfill.
 _COST_FRESH_START_LIMIT = timedelta(days=30)
 
+# How long to wait for the recorder to commit queued statistics. Generous: an
+# initial 3-year import queued behind HA's startup work can take many minutes.
+_RECORDER_FLUSH_TIMEOUT = timedelta(minutes=30)
+
 type DukeEnergyConfigEntry = ConfigEntry[DukeEnergyCoordinator]
 
 
@@ -640,8 +644,14 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         Flip the status to complete once queued statistics are committed.
 
         The guard skips the flip if another poll has since moved the status on.
+        If the recorder never commits, the status stays on recording until the
+        next poll moves it on.
         """
-        await self._async_flush_recorder()
+        try:
+            await self._async_flush_recorder()
+        except UpdateFailed as err:
+            _LOGGER.warning("%s", err)
+            return
         if self.status == STATUS_RECORDING:
             self.status = STATUS_COMPLETE
             self.async_update_listeners()
@@ -659,7 +669,19 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         """
         future = self.hass.loop.create_future()
         get_instance(self.hass).queue_task(SynchronizeTask(future))
-        await future
+        # Bounded: a recorder that never runs the task (thread died, database
+        # failure) would otherwise hang the poll before it reschedules, leave
+        # the status on fetching (which skips every later poll) and hold the
+        # cost lock against the options flow.
+        try:
+            async with asyncio.timeout(_RECORDER_FLUSH_TIMEOUT.total_seconds()):
+                await future
+        except TimeoutError as err:
+            msg = (
+                "The recorder did not commit Duke Energy statistics within "
+                f"{_RECORDER_FLUSH_TIMEOUT}"
+            )
+            raise UpdateFailed(msg) from err
 
     async def async_rebuild_costs(self) -> None:
         """
