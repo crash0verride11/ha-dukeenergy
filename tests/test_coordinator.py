@@ -1158,7 +1158,7 @@ async def test_cost_incremental_electric(
     assert metadata["name"] == "Duke Energy Electric 123 Cost"
     assert metadata["has_sum"] is True
     assert metadata["mean_type"] == StatisticMeanType.NONE
-    assert metadata["unit_of_measurement"] == (hass.config.currency or "USD")
+    assert metadata["unit_of_measurement"] == hass.config.currency
 
     assert len(statistics) == 1
     assert statistics[0]["start"] == reading_ts

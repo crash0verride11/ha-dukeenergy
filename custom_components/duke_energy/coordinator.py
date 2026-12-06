@@ -7,10 +7,11 @@ from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, tzinfo
+from datetime import date, datetime, time, timedelta
 from http import HTTPStatus
 from math import isfinite
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 from aiodukeenergy_co import DukeEnergy, DukeEnergyAuthError, DukeEnergyBlockedError
 from aiohttp import ClientError, ClientResponseError, ContentTypeError, hdrs
@@ -93,7 +94,10 @@ def _describe_request_error(err: BaseException) -> str:
 # All of Duke Energy Service Areas are currently in America/New_York timezone
 # May need to re-think this if that ever changes and determine timezone based
 # on the service address somehow.
-_DUKE_TZ = "America/New_York"
+# Built at import, which HA runs in an executor: constructing a ZoneInfo
+# reads the time zone database from disk, which must not happen in the
+# event loop (the reason dt_util.async_get_time_zone exists).
+_DUKE_TZ = ZoneInfo("America/New_York")
 _BASE_TIMES_ET = (time(9, 0), time(14, 0), time(19, 0))
 _OFFSET_WINDOW = timedelta(hours=2)
 
@@ -367,7 +371,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             _LOGGER.debug("Daily polling offset for %s: %s", day, self._daily_offset)
         return self._daily_offset  # type: ignore[return-value]
 
-    def _schedule_next_check(self, tz: tzinfo, *, had_success: bool) -> None:
+    def _schedule_next_check(self, *, had_success: bool) -> None:
         """
         Schedule the next data check near 9am, 2pm, or 7pm ET.
 
@@ -382,14 +386,15 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             self._unsub_scheduled()
             self._unsub_scheduled = None
 
-        now = dt_util.now(tz)
+        now = dt_util.now(_DUKE_TZ)
         next_poll_time: datetime | None = None
 
         if not had_success:
             today_offset = self._get_or_create_daily_offset(now.date())
             for base_time in _BASE_TIMES_ET:
                 candidate = (
-                    datetime.combine(now.date(), base_time, tzinfo=tz) + today_offset
+                    datetime.combine(now.date(), base_time, tzinfo=_DUKE_TZ)
+                    + today_offset
                 )
                 if candidate > now:
                     next_poll_time = candidate
@@ -400,7 +405,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             tomorrow = now.date() + timedelta(days=1)
             tomorrow_offset = self._get_or_create_daily_offset(tomorrow)
             next_poll_time = (
-                datetime.combine(tomorrow, _BASE_TIMES_ET[0], tzinfo=tz)
+                datetime.combine(tomorrow, _BASE_TIMES_ET[0], tzinfo=_DUKE_TZ)
                 + tomorrow_offset
             )
 
@@ -434,8 +439,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         self.status = STATUS_FETCHING
         self.async_update_listeners()
         self._stats_queued = False
-        tz = await dt_util.async_get_time_zone(_DUKE_TZ)
-        today = dt_util.now(tz).date()
+        today = dt_util.now(_DUKE_TZ).date()
         yesterday = today - timedelta(days=1)
         supported_meter_count = 0
         yesterday_data_count = 0
@@ -610,7 +614,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
 
                 temperature_statistics = []
                 for day, temps in sorted(daily_temps.items()):
-                    stat_start = datetime.combine(day, time(12, 0), tzinfo=tz)
+                    stat_start = datetime.combine(day, time(12, 0), tzinfo=_DUKE_TZ)
                     if (
                         last_temp_time is not None
                         and stat_start.timestamp() <= last_temp_time
@@ -683,7 +687,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     "No new Duke Energy usage data available; "
                     "will retry at next scheduled time"
                 )
-            self._schedule_next_check(tz, had_success=had_success)
+            self._schedule_next_check(had_success=had_success)
 
     async def _async_wait_for_recorder(self) -> None:
         """
@@ -828,8 +832,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         None is returned and the caller reports this-cycle usage as unknown
         rather than a wrong-window value.
         """
-        tz = await dt_util.async_get_time_zone(_DUKE_TZ)
-        end = dt_util.now(tz) - timedelta(days=1)
+        end = dt_util.now(_DUKE_TZ) - timedelta(days=1)
         # A ~2-month window guarantees at least one completed ~30-day cycle.
         start = end - timedelta(days=62)
         try:
@@ -1039,8 +1042,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         start = newest - _COST_FRESH_START_LIMIT.total_seconds()
         cycle_start = self._cycle_start_by_account.get(src_acct_id)
         if cycle_start is not None:
-            tz = await dt_util.async_get_time_zone(_DUKE_TZ)
-            cycle_ts = cycle_start.replace(tzinfo=tz).timestamp()
+            cycle_ts = cycle_start.replace(tzinfo=_DUKE_TZ).timestamp()
             # Just after a rollover Duke may have no usage in the new cycle
             # yet; start with the cycle that has usage rather than nothing.
             if cycle_ts <= newest:
@@ -1143,10 +1145,9 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         if not rows:
             return False
 
-        tz = await dt_util.async_get_time_zone(_DUKE_TZ)
         # An ET datetime satisfies both _PriceMap key derivations (see
         # _async_backfill_cost); the stored start is reused verbatim.
-        usage_keys = [datetime.fromtimestamp(row["start"], tz=tz) for row in rows]
+        usage_keys = [datetime.fromtimestamp(row["start"], tz=_DUKE_TZ) for row in rows]
         # A static rate is a flat price at every interval: an empty map (so
         # price_at() always returns None) plus the rate as the fallback price.
         if static_price is not None:
@@ -1247,7 +1248,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             source=DOMAIN,
             statistic_id=series.cost_id,
             unit_class=None,
-            unit_of_measurement=self.hass.config.currency or "USD",
+            unit_of_measurement=self.hass.config.currency,
         )
 
     async def _async_backfill_cost(
@@ -1327,13 +1328,12 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     )
                     raise ValueError(msg)
 
-        tz = await dt_util.async_get_time_zone(_DUKE_TZ)
         # An ET datetime satisfies both _PriceMap key derivations:
         # .timestamp() is tz-independent and .date() needs Eastern. The stored
         # start (already top-of-hour/noon) is reused verbatim as the stat start.
         samples = (
             (
-                datetime.fromtimestamp(row["start"], tz=tz),
+                datetime.fromtimestamp(row["start"], tz=_DUKE_TZ),
                 dt_util.utc_from_timestamp(row["start"]),
                 row["state"],
             )
@@ -1404,12 +1404,11 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                 if row.get("mean") is not None
             )
         else:
-            tz = await dt_util.async_get_time_zone(_DUKE_TZ)
             daily: dict[date, list[float]] = {}
             for row in rows:
                 if row.get("mean") is None:
                     continue
-                day = datetime.fromtimestamp(row["start"], tz=tz).date()
+                day = datetime.fromtimestamp(row["start"], tz=_DUKE_TZ).date()
                 daily.setdefault(day, []).append(row["mean"])
             pairs = sorted(
                 (day, sum(means) / len(means)) for day, means in daily.items()
@@ -1436,20 +1435,22 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         Returns a tuple of (usage, interval): usage keyed by read start, oldest
         first, and interval "HOURLY" or "DAILY".
         """
-        tz = await dt_util.async_get_time_zone(_DUKE_TZ)
         lookback = timedelta(days=30)
         one = timedelta(days=1)
         if start_time is None:
             # Max 3 years of data
-            start = dt_util.now(tz) - timedelta(days=3 * 365)
+            start = dt_util.now(_DUKE_TZ) - timedelta(days=3 * 365)
         else:
-            start = datetime.fromtimestamp(start_time, tz=tz) - lookback
+            start = datetime.fromtimestamp(start_time, tz=_DUKE_TZ) - lookback
         agreement_date = dt_util.parse_datetime(meter["agreementActiveDate"])
         if agreement_date is not None:
-            start = max(agreement_date.replace(tzinfo=tz), start)
+            start = max(agreement_date.replace(tzinfo=_DUKE_TZ), start)
 
         start = start.replace(hour=0, minute=0, second=0, microsecond=0)
-        end = dt_util.now(tz).replace(hour=0, minute=0, second=0, microsecond=0) - one
+        end = (
+            dt_util.now(_DUKE_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+            - one
+        )
         _LOGGER.debug("Data lookup range: %s - %s", start, end)
 
         if meter["serviceType"] == "GAS":

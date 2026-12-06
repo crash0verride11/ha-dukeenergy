@@ -456,9 +456,7 @@ class DukeEnergyAccountCostSensor(DukeEnergyAccountEntity):
         """Initialize with the HA-configured currency."""
         self.entity_description = description
         super().__init__(coordinator, entry, src_acct_id, description.key)
-        self._attr_native_unit_of_measurement = (
-            coordinator.hass.config.currency or "USD"
-        )
+        self._attr_native_unit_of_measurement = coordinator.hass.config.currency
 
     @property
     def native_value(self) -> float | None:
@@ -483,9 +481,7 @@ class DukeEnergyBillingSensor(DukeEnergyAccountEntity):
         self.entity_description = description
         super().__init__(coordinator, entry, src_acct_id, description.key)
         if description.device_class is SensorDeviceClass.MONETARY:
-            self._attr_native_unit_of_measurement = (
-                coordinator.hass.config.currency or "USD"
-            )
+            self._attr_native_unit_of_measurement = coordinator.hass.config.currency
 
     @property
     def native_value(self) -> float | date | str | None:
