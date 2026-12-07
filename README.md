@@ -26,9 +26,11 @@ In November 2025, Duke Energy migrated their API authentication to use Auth0 whi
 > [!IMPORTANT]
 > A browser extension is recommended for easy authentication with Duke Energy, but a manual option is now available, instructions below.
 
+<!-- ha-marketplace:exclude-start -->
 ### Add the Integration
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=crash0verride11&repository=ha-dukeenergy&category=integration)
+<!-- ha-marketplace:exclude-end -->
 
 ### OAuth Assist for HA (Chrome and Firefox extensions)
 
