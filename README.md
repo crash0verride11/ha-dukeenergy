@@ -59,13 +59,16 @@ The current integration specific extension needs updating to work with Duke and 
 > On non-iOS devices, manually configuring the browser's user agent is required.
 
 1. Make the integration identify as an iPhone. Duke rejects desktop browsers after authentication:
-   - **Firefox:** `about:config` → add a **String** named
-     `general.useragent.override` with the iPhone value below. Firefox has no
-     per-site override, so reset the pref when you are done.
-   - **Safari Desktop:** enable the Develop menu, then
-     **Develop → User Agent → Safari — iOS 18 — iPhone**.
    - **Chrome/Edge:** DevTools (`F12`) → device toolbar (`Ctrl+Shift+M`) →
      iPhone.
+   - **Firefox:** Responsive Design Mode (`Opt+Cmd+M` on Mac,
+     `Ctrl+Shift+M` on Windows/Linux) → change the **Responsive** device
+     dropdown to an iPhone, then load the sign-in link in that tab.
+   - **Safari Desktop:** enable the Develop menu, then
+     **Develop → User Agent → Safari — iOS 18 — iPhone**.
+
+   In Chrome/Edge and Firefox, if the sign-in page was already open before you
+   turned on device emulation, reload it so Duke sees the iPhone User-Agent.
 2. Start the integration (or reauthentication), choose **Guided manual
    sign-in**, and open the sign-in link in that tab. Sign in.
 3. Duke lands on a "Not Found" page whose address ends in `?code=…&state=…`.
@@ -74,12 +77,6 @@ The current integration specific extension needs updating to work with Duke and 
    repeat from step 1 with a fresh sign-in link.
 
 Keep the setup form open until you submit the URL. Treat that URL as a sign-in credential and keep it out of issue reports and screenshots. You can reset your User-Agent when you are done.
-
-iPhone User-Agent:
-
-```
-Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1
-```
 
 #### If the sign-in fails
 
