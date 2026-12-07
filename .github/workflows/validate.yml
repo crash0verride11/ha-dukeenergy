@@ -6,10 +6,10 @@ on:
     - cron:  "0 0 * * *"
   push:
     branches:
-      - ha-dukeenergy-aio
+      - main
   pull_request:
     branches:
-      - ha-dukeenergy-aio
+      - main
 
 permissions: {}
 

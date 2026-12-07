@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import logging
 import re
-from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 from aiodukeenergy_co import DukeEnergy
@@ -13,34 +11,54 @@ from homeassistant.components.recorder import (
     get_instance,  # pyright: ignore[reportPrivateImportUsage]
 )
 from homeassistant.components.recorder.statistics import list_statistic_ids
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import aiohttp_client, config_entry_oauth2_flow
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 
 from .api import DukeEnergyAuth
 from .config_flow import mask_email
 from .const import DOMAIN, PLATFORMS
-from .coordinator import DukeEnergyConfigEntry, DukeEnergyCoordinator
-from .oauth import DukeEnergyOAuth2Implementation
+from .coordinator import (
+    DukeEnergyConfigEntry,
+    DukeEnergyCoordinator,
+    account_device_identifier,
+    meter_device_identifier,
+)
+from .oauth import DukeEnergyOAuth2Implementation, is_rejected_refresh
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
-
-_LOGGER = logging.getLogger(__name__)
+    from homeassistant.helpers.typing import ConfigType
 
 # The title this integration set itself: the bare account email. A masked
 # address contains "•" and does not match.
 _EMAIL_TITLE = re.compile(r"[^\s()@•]+@[^\s()@•]+")
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -> bool:
-    """Set up Duke Energy from a config entry."""
-    # Register our OAuth implementation
+# Set up from config entries only; there is no YAML configuration.
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
+    """
+    Register the OAuth implementation, once per integration load.
+
+    Entries use it to refresh their tokens. Sign-in flows create their own
+    instance instead (see config_flow.py: async_step_pick_implementation),
+    since it holds the PKCE verifier and nonce for that one sign-in.
+    """
     config_entry_oauth2_flow.async_register_implementation(
         hass,
         DOMAIN,
         DukeEnergyOAuth2Implementation(hass),
     )
+    return True
 
+
+async def async_setup_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -> bool:
+    """Set up Duke Energy from a config entry."""
     # Check if this is an old entry that needs reauth
     if not entry.data.get("token"):
         msg = "Authentication method has changed. Please reauthenticate."
@@ -53,17 +71,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -
     )
     session = config_entry_oauth2_flow.OAuth2Session(hass, entry, implementation)
 
-    # Only a rejected refresh (4xx) or an unusable id_token is an auth
-    # failure; a network or Auth0 outage should retry setup, not prompt reauth.
-    # 408 and 429 are 4xx but describe a busy endpoint, not a bad token.
+    # Only a rejected refresh or an unusable id_token is an auth failure; a
+    # busy endpoint or an outage should retry setup, not prompt reauth.
     try:
         await session.async_ensure_token_valid()
     except ClientResponseError as err:
-        if (
-            HTTPStatus.BAD_REQUEST <= err.status < HTTPStatus.INTERNAL_SERVER_ERROR
-            and err.status
-            not in (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
-        ):
+        if is_rejected_refresh(err):
             raise ConfigEntryAuthFailed from err
         raise ConfigEntryNotReady from err
     except (ClientError, TimeoutError) as err:
@@ -116,6 +129,28 @@ async def async_migrate_entry(
 async def async_unload_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_config_entry_device(
+    _hass: HomeAssistant,
+    entry: DukeEnergyConfigEntry,
+    device_entry: dr.DeviceEntry,
+) -> bool:
+    """
+    Allow deleting a meter or account device Duke no longer reports.
+
+    Meters are discovered at setup, so one Duke has dropped (a meter swap, a
+    closed account) leaves its device behind. Devices still in use are
+    refused, as setup would recreate them, and so is every device while the
+    entry is not loaded and the current meters are unknown. Statistics are
+    not tied to devices and are kept.
+    """
+    if entry.state is not ConfigEntryState.LOADED:
+        return False
+    coordinator = entry.runtime_data
+    in_use = {meter_device_identifier(s) for s in coordinator.meter_info}
+    in_use |= {account_device_identifier(a) for a in coordinator.account_info}
+    return not device_entry.identifiers & in_use
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -> None:

@@ -7,10 +7,11 @@ from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, tzinfo
+from datetime import date, datetime, time, timedelta
 from http import HTTPStatus
 from math import isfinite
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 from aiodukeenergy_co import DukeEnergy, DukeEnergyAuthError, DukeEnergyBlockedError
 from aiohttp import ClientError, ClientResponseError
@@ -32,9 +33,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
-    UnitOfEnergy,
     UnitOfTemperature,
-    UnitOfVolume,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
@@ -44,10 +43,10 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 from homeassistant.util import dt as dt_util
-from homeassistant.util.unit_conversion import EnergyConverter
 
 from .const import (
     DOMAIN,
+    SERVICE_TYPES,
     STATUS_COMPLETE,
     STATUS_FAILED,
     STATUS_FETCHING,
@@ -56,7 +55,9 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
-_SUPPORTED_METER_TYPES = ("ELECTRIC", "GAS")
+
+# A meter type is supported exactly when SERVICE_TYPES describes it.
+_SUPPORTED_METER_TYPES = tuple(SERVICE_TYPES)
 
 
 def _describe_request_error(err: BaseException) -> str:
@@ -66,6 +67,9 @@ def _describe_request_error(err: BaseException) -> str:
     The coordinator logs only an UpdateFailed's message, not its chained
     cause, and a bare TimeoutError has no text at all.
     """
+    if isinstance(err, DukeEnergyBlockedError):
+        # The library's message already names the path, status and type.
+        return str(err)
     if isinstance(err, ClientResponseError):
         return f"HTTP {err.status}"
     if isinstance(err, TimeoutError):
@@ -82,7 +86,10 @@ def _describe_request_error(err: BaseException) -> str:
 # All of Duke Energy Service Areas are currently in America/New_York timezone
 # May need to re-think this if that ever changes and determine timezone based
 # on the service address somehow.
-_DUKE_TZ = "America/New_York"
+# Built at import, which HA runs in an executor: constructing a ZoneInfo
+# reads the time zone database from disk, which must not happen in the
+# event loop (the reason dt_util.async_get_time_zone exists).
+_DUKE_TZ = ZoneInfo("America/New_York")
 _BASE_TIMES_ET = (time(9, 0), time(14, 0), time(19, 0))
 _OFFSET_WINDOW = timedelta(hours=2)
 
@@ -106,6 +113,10 @@ _CYCLE_START_MAX_AGE_DAYS = 28
 # poll's fetch used to cover. Older usage is priced only by a backfill.
 _COST_FRESH_START_LIMIT = timedelta(days=30)
 
+# How long to wait for the recorder to commit queued statistics. Generous: an
+# initial 3-year import queued behind HA's startup work can take many minutes.
+_RECORDER_FLUSH_TIMEOUT = timedelta(minutes=30)
+
 type DukeEnergyConfigEntry = ConfigEntry[DukeEnergyCoordinator]
 
 
@@ -115,6 +126,55 @@ class MeterInfo:
 
     service_type: str
     src_acct_id: str
+
+
+# Statistic ID suffixes. The IDs key stored history, so they are built only
+# by _MeterSeries and _temperature_statistic_id; diagnostics counts by these.
+CONSUMPTION_SUFFIX = "_energy_consumption"
+COST_SUFFIX = "_energy_cost"
+TEMPERATURE_SUFFIX = "_temperature"
+
+
+@dataclass(slots=True, frozen=True)
+class _MeterSeries:
+    """
+    A meter's statistic IDs and the display-name prefix of its statistics.
+
+    Build it with for_meter only: a second copy of the ID format that drifted
+    would silently start a new series instead of extending the stored one.
+    """
+
+    consumption_id: str
+    cost_id: str
+    name_prefix: str
+
+    @classmethod
+    def for_meter(cls, service_type: str, serial_number: str) -> "_MeterSeries":
+        """Return the series names for a meter of the given service type."""
+        base = f"{DOMAIN}:{service_type.lower()}_{serial_number}"
+        return cls(
+            consumption_id=base + CONSUMPTION_SUFFIX,
+            cost_id=base + COST_SUFFIX,
+            name_prefix=f"Duke Energy {service_type.capitalize()} {serial_number}",
+        )
+
+
+def _temperature_statistic_id(src_acct_id: str) -> str:
+    """Return an account's temperature statistic ID."""
+    return f"{DOMAIN}:account_{src_acct_id}{TEMPERATURE_SUFFIX}"
+
+
+# Device registry identifiers. Existing devices are keyed by these, so a copy
+# that drifted would orphan them, or let the device-removal hook approve
+# deleting a device that is still in use.
+def meter_device_identifier(serial_number: str) -> tuple[str, str]:
+    """Return the device registry identifier of a meter's device."""
+    return (DOMAIN, serial_number)
+
+
+def account_device_identifier(src_acct_id: str) -> tuple[str, str]:
+    """Return the device registry identifier of an account's device."""
+    return (DOMAIN, f"account_{src_acct_id}")
 
 
 @contextmanager
@@ -316,7 +376,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             _LOGGER.debug("Daily polling offset for %s: %s", day, self._daily_offset)
         return self._daily_offset  # type: ignore[return-value]
 
-    def _schedule_next_check(self, tz: tzinfo, *, had_success: bool) -> None:
+    def _schedule_next_check(self, *, had_success: bool) -> None:
         """
         Schedule the next data check near 9am, 2pm, or 7pm ET.
 
@@ -331,14 +391,15 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             self._unsub_scheduled()
             self._unsub_scheduled = None
 
-        now = dt_util.now(tz)
+        now = dt_util.now(_DUKE_TZ)
         next_poll_time: datetime | None = None
 
         if not had_success:
             today_offset = self._get_or_create_daily_offset(now.date())
             for base_time in _BASE_TIMES_ET:
                 candidate = (
-                    datetime.combine(now.date(), base_time, tzinfo=tz) + today_offset
+                    datetime.combine(now.date(), base_time, tzinfo=_DUKE_TZ)
+                    + today_offset
                 )
                 if candidate > now:
                     next_poll_time = candidate
@@ -349,7 +410,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             tomorrow = now.date() + timedelta(days=1)
             tomorrow_offset = self._get_or_create_daily_offset(tomorrow)
             next_poll_time = (
-                datetime.combine(tomorrow, _BASE_TIMES_ET[0], tzinfo=tz)
+                datetime.combine(tomorrow, _BASE_TIMES_ET[0], tzinfo=_DUKE_TZ)
                 + tomorrow_offset
             )
 
@@ -358,7 +419,12 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
 
         @callback
         def _trigger_refresh(_now: datetime) -> None:
-            self.hass.async_create_task(self.async_refresh())
+            # Owned by the entry, so unloading cancels a poll still running
+            # (a reload would otherwise leave it writing alongside the new
+            # coordinator) and HA shutdown does not wait out a backfill.
+            self.config_entry.async_create_background_task(
+                self.hass, self.async_refresh(), name="duke_energy_scheduled_refresh"
+            )
 
         self._unsub_scheduled = async_track_point_in_time(
             self.hass, _trigger_refresh, next_poll_time
@@ -378,8 +444,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         self.status = STATUS_FETCHING
         self.async_update_listeners()
         self._stats_queued = False
-        tz = await dt_util.async_get_time_zone(_DUKE_TZ)
-        today = dt_util.now(tz).date()
+        today = dt_util.now(_DUKE_TZ).date()
         yesterday = today - timedelta(days=1)
         supported_meter_count = 0
         yesterday_data_count = 0
@@ -409,8 +474,8 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     serial_number, src_acct_id, monthly_accounts_seen, bill_cycle_starts
                 )
 
-                id_prefix = f"{meter['serviceType'].lower()}_{serial_number}"
-                consumption_statistic_id = f"{DOMAIN}:{id_prefix}_energy_consumption"
+                series = _MeterSeries.for_meter(meter["serviceType"], serial_number)
+                consumption_statistic_id = series.consumption_id
                 self._statistic_ids.add(consumption_statistic_id)
                 supported_meter_count += 1
                 _LOGGER.debug(
@@ -439,13 +504,18 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     if not usage:
                         _LOGGER.debug("No recent usage data. Skipping update")
                         continue
+                    # The "hour" period returns stored rows as written (gas:
+                    # one per day, at noon ET). A "day" period would regroup
+                    # them by midnight in HA's own zone, and east of Eastern
+                    # that bucket starts before Duke's read for the same day,
+                    # so the baseline day would be added twice.
                     stats = await get_instance(self.hass).async_add_executor_job(
                         statistics_during_period,
                         self.hass,
                         min(usage.keys()),
                         None,
                         {consumption_statistic_id},
-                        "hour" if interval == "HOURLY" else "day",
+                        "hour",
                         None,
                         {"sum"},
                     )
@@ -469,35 +539,31 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                 consumption_statistics = []
 
                 for start, data in usage.items():
+                    stat_start = self._stat_start(start, interval)
+                    # Compare where the row is stored (noon for daily gas),
+                    # not Duke's midnight read time.
                     if (
                         last_stats_time is not None
-                        and start.timestamp() <= last_stats_time
+                        and stat_start.timestamp() <= last_stats_time
                     ):
                         continue
                     consumption_sum += data["energy"]
                     consumption_statistics.append(
                         StatisticData(
-                            start=self._stat_start(start, interval),
+                            start=stat_start,
                             state=data["energy"],
                             sum=consumption_sum,
                         )
                     )
 
-                name_prefix = (
-                    f"Duke Energy {meter['serviceType'].capitalize()} {serial_number}"
-                )
                 consumption_metadata = StatisticMetaData(
                     mean_type=StatisticMeanType.NONE,
                     has_sum=True,
-                    name=f"{name_prefix} Consumption",
+                    name=f"{series.name_prefix} Consumption",
                     source=DOMAIN,
                     statistic_id=consumption_statistic_id,
-                    unit_class=EnergyConverter.UNIT_CLASS
-                    if meter["serviceType"] == "ELECTRIC"
-                    else "volume",
-                    unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR
-                    if meter["serviceType"] == "ELECTRIC"
-                    else UnitOfVolume.CENTUM_CUBIC_FEET,
+                    unit_class=SERVICE_TYPES[meter["serviceType"]].unit_class,
+                    unit_of_measurement=SERVICE_TYPES[meter["serviceType"]].unit,
                 )
 
                 _LOGGER.debug(
@@ -505,10 +571,12 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     len(consumption_statistics),
                     consumption_statistic_id,
                 )
-                async_add_external_statistics(
-                    self.hass, consumption_metadata, consumption_statistics
-                )
+                # Only with rows: an empty write still queues a recorder job
+                # that just rewrites the metadata, on every poll.
                 if consumption_statistics:
+                    async_add_external_statistics(
+                        self.hass, consumption_metadata, consumption_statistics
+                    )
                     self._stats_queued = True
                     if has_yesterday_data:
                         # Only the newest day counts as a change: every
@@ -522,7 +590,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     continue
                 temp_accounts_seen.add(account_number)
 
-                temperature_statistic_id = f"{DOMAIN}:account_{src_acct_id}_temperature"
+                temperature_statistic_id = _temperature_statistic_id(src_acct_id)
                 self._statistic_ids.add(temperature_statistic_id)
 
                 last_temp_stat = await get_instance(self.hass).async_add_executor_job(
@@ -547,7 +615,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
 
                 temperature_statistics = []
                 for day, temps in sorted(daily_temps.items()):
-                    stat_start = datetime.combine(day, time(12, 0), tzinfo=tz)
+                    stat_start = datetime.combine(day, time(12, 0), tzinfo=_DUKE_TZ)
                     if (
                         last_temp_time is not None
                         and stat_start.timestamp() <= last_temp_time
@@ -572,10 +640,10 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     len(temperature_statistics),
                     temperature_statistic_id,
                 )
-                async_add_external_statistics(
-                    self.hass, temperature_metadata, temperature_statistics
-                )
                 if temperature_statistics:
+                    async_add_external_statistics(
+                        self.hass, temperature_metadata, temperature_statistics
+                    )
                     self._stats_queued = True
 
                 # --- End temperature statistic addition
@@ -620,15 +688,21 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     "No new Duke Energy usage data available; "
                     "will retry at next scheduled time"
                 )
-            self._schedule_next_check(tz, had_success=had_success)
+            self._schedule_next_check(had_success=had_success)
 
     async def _async_wait_for_recorder(self) -> None:
         """
         Flip the status to complete once queued statistics are committed.
 
         The guard skips the flip if another poll has since moved the status on.
+        If the recorder never commits, the status stays on recording until the
+        next poll moves it on.
         """
-        await self._async_flush_recorder()
+        try:
+            await self._async_flush_recorder()
+        except UpdateFailed as err:
+            _LOGGER.warning("%s", err)
+            return
         if self.status == STATUS_RECORDING:
             self.status = STATUS_COMPLETE
             self.async_update_listeners()
@@ -646,7 +720,19 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         """
         future = self.hass.loop.create_future()
         get_instance(self.hass).queue_task(SynchronizeTask(future))
-        await future
+        # Bounded: a recorder that never runs the task (thread died, database
+        # failure) would otherwise hang the poll before it reschedules, leave
+        # the status on fetching (which skips every later poll) and hold the
+        # cost lock against the options flow.
+        try:
+            async with asyncio.timeout(_RECORDER_FLUSH_TIMEOUT.total_seconds()):
+                await future
+        except TimeoutError as err:
+            msg = (
+                "The recorder did not commit Duke Energy statistics within "
+                f"{_RECORDER_FLUSH_TIMEOUT}"
+            )
+            raise UpdateFailed(msg) from err
 
     async def async_rebuild_costs(self) -> None:
         """
@@ -700,11 +786,8 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     service_type = info.service_type
                     if await self._async_update_cost(
                         cost_config=cost_config,
-                        id_prefix=f"{service_type.lower()}_{serial_number}",
-                        name_prefix=(
-                            f"Duke Energy {service_type.capitalize()} {serial_number}"
-                        ),
-                        interval="DAILY" if service_type == "GAS" else "HOURLY",
+                        series=_MeterSeries.for_meter(service_type, serial_number),
+                        interval=SERVICE_TYPES[service_type].interval,
                         src_acct_id=info.src_acct_id,
                         do_backfill=rebuild or pending_backfill,
                         reenabled=serial_number in reenabled,
@@ -750,8 +833,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         None is returned and the caller reports this-cycle usage as unknown
         rather than a wrong-window value.
         """
-        tz = await dt_util.async_get_time_zone(_DUKE_TZ)
-        end = dt_util.now(tz) - timedelta(days=1)
+        end = dt_util.now(_DUKE_TZ) - timedelta(days=1)
         # A ~2-month window guarantees at least one completed ~30-day cycle.
         start = end - timedelta(days=62)
         try:
@@ -888,8 +970,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         self,
         *,
         cost_config: dict[str, Any],
-        id_prefix: str,
-        name_prefix: str,
+        series: _MeterSeries,
         interval: str,
         src_acct_id: str,
         do_backfill: bool,
@@ -917,7 +998,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             return False
         if mode == "sensor" and not entity_id:
             if do_backfill:
-                msg = f"No price entity configured for {id_prefix}"
+                msg = f"No price entity configured for {series.name_prefix}"
                 raise ValueError(msg)
             return False
 
@@ -925,16 +1006,14 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             await self._async_backfill_cost(
                 entity_id=entity_id,
                 static_price=static_price,
-                id_prefix=id_prefix,
-                name_prefix=name_prefix,
+                series=series,
                 interval=interval,
             )
             return True
         return await self._async_add_cost_statistics(
             entity_id=entity_id,
             static_price=static_price,
-            id_prefix=id_prefix,
-            name_prefix=name_prefix,
+            series=series,
             interval=interval,
             src_acct_id=src_acct_id,
             reenabled=reenabled,
@@ -964,8 +1043,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         start = newest - _COST_FRESH_START_LIMIT.total_seconds()
         cycle_start = self._cycle_start_by_account.get(src_acct_id)
         if cycle_start is not None:
-            tz = await dt_util.async_get_time_zone(_DUKE_TZ)
-            cycle_ts = cycle_start.replace(tzinfo=tz).timestamp()
+            cycle_ts = cycle_start.replace(tzinfo=_DUKE_TZ).timestamp()
             # Just after a rollover Duke may have no usage in the new cycle
             # yet; start with the cycle that has usage rather than nothing.
             if cycle_ts <= newest:
@@ -977,8 +1055,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         *,
         entity_id: str | None,
         static_price: float | None,
-        id_prefix: str,
-        name_prefix: str,
+        series: _MeterSeries,
         interval: str,
         src_acct_id: str,
         reenabled: bool,
@@ -1010,8 +1087,8 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
 
         Returns whether any cost rows were written.
         """
-        consumption_statistic_id = f"{DOMAIN}:{id_prefix}_energy_consumption"
-        cost_statistic_id = f"{DOMAIN}:{id_prefix}_energy_cost"
+        consumption_statistic_id = series.consumption_id
+        cost_statistic_id = series.cost_id
         self._statistic_ids.add(cost_statistic_id)
 
         # Resume the running sum from the last recorded cost point and append
@@ -1069,10 +1146,9 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         if not rows:
             return False
 
-        tz = await dt_util.async_get_time_zone(_DUKE_TZ)
         # An ET datetime satisfies both _PriceMap key derivations (see
         # _async_backfill_cost); the stored start is reused verbatim.
-        usage_keys = [datetime.fromtimestamp(row["start"], tz=tz) for row in rows]
+        usage_keys = [datetime.fromtimestamp(row["start"], tz=_DUKE_TZ) for row in rows]
         # A static rate is a flat price at every interval: an empty map (so
         # price_at() always returns None) plus the rate as the fallback price.
         if static_price is not None:
@@ -1111,8 +1187,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             # re-enabled meter at the current bill cycle instead.
             samples = [s for s in samples if s[1].timestamp() >= flat_start]
         written = self._write_cost_statistics(
-            cost_statistic_id=cost_statistic_id,
-            name_prefix=name_prefix,
+            series=series,
             samples=samples,
             price_map=price_map,
             pre_history_price=pre_history_price,
@@ -1124,8 +1199,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
     def _write_cost_statistics(  # noqa: PLR0913
         self,
         *,
-        cost_statistic_id: str,
-        name_prefix: str,
+        series: _MeterSeries,
         samples: Iterable[tuple[datetime, datetime, float]],
         price_map: _PriceMap,
         pre_history_price: float | None,
@@ -1155,29 +1229,27 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             )
 
         _LOGGER.debug(
-            "%s %s statistics for %s", log_verb, len(cost_statistics), cost_statistic_id
-        )
-        async_add_external_statistics(
-            self.hass,
-            self._cost_metadata(cost_statistic_id, name_prefix),
-            cost_statistics,
+            "%s %s statistics for %s", log_verb, len(cost_statistics), series.cost_id
         )
         if cost_statistics:
+            async_add_external_statistics(
+                self.hass,
+                self._cost_metadata(series),
+                cost_statistics,
+            )
             self._stats_queued = True
         return len(cost_statistics)
 
-    def _cost_metadata(
-        self, cost_statistic_id: str, name_prefix: str
-    ) -> StatisticMetaData:
+    def _cost_metadata(self, series: _MeterSeries) -> StatisticMetaData:
         """Return the metadata for a meter's cost statistic."""
         return StatisticMetaData(
             mean_type=StatisticMeanType.NONE,
             has_sum=True,
-            name=f"{name_prefix} Cost",
+            name=f"{series.name_prefix} Cost",
             source=DOMAIN,
-            statistic_id=cost_statistic_id,
+            statistic_id=series.cost_id,
             unit_class=None,
-            unit_of_measurement=self.hass.config.currency or "USD",
+            unit_of_measurement=self.hass.config.currency,
         )
 
     async def _async_backfill_cost(
@@ -1185,8 +1257,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         *,
         entity_id: str | None,
         static_price: float | None,
-        id_prefix: str,
-        name_prefix: str,
+        series: _MeterSeries,
         interval: str,
     ) -> None:
         """
@@ -1202,8 +1273,8 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         The sum is rebuilt from zero across the whole series, overwriting any
         incremental cost rows.
         """
-        consumption_statistic_id = f"{DOMAIN}:{id_prefix}_energy_consumption"
-        cost_statistic_id = f"{DOMAIN}:{id_prefix}_energy_cost"
+        consumption_statistic_id = series.consumption_id
+        cost_statistic_id = series.cost_id
 
         # Read at hourly resolution so the stored starts come back exactly as
         # written (top-of-hour for electric, noon for gas) — a "day" period would
@@ -1258,13 +1329,12 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     )
                     raise ValueError(msg)
 
-        tz = await dt_util.async_get_time_zone(_DUKE_TZ)
         # An ET datetime satisfies both _PriceMap key derivations:
         # .timestamp() is tz-independent and .date() needs Eastern. The stored
         # start (already top-of-hour/noon) is reused verbatim as the stat start.
         samples = (
             (
-                datetime.fromtimestamp(row["start"], tz=tz),
+                datetime.fromtimestamp(row["start"], tz=_DUKE_TZ),
                 dt_util.utc_from_timestamp(row["start"]),
                 row["state"],
             )
@@ -1272,8 +1342,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             if row.get("state") is not None
         )
         self._write_cost_statistics(
-            cost_statistic_id=cost_statistic_id,
-            name_prefix=name_prefix,
+            series=series,
             samples=samples,
             price_map=price_map,
             pre_history_price=earliest_price,
@@ -1336,12 +1405,11 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                 if row.get("mean") is not None
             )
         else:
-            tz = await dt_util.async_get_time_zone(_DUKE_TZ)
             daily: dict[date, list[float]] = {}
             for row in rows:
                 if row.get("mean") is None:
                     continue
-                day = datetime.fromtimestamp(row["start"], tz=tz).date()
+                day = datetime.fromtimestamp(row["start"], tz=_DUKE_TZ).date()
                 daily.setdefault(day, []).append(row["mean"])
             pairs = sorted(
                 (day, sum(means) / len(means)) for day, means in daily.items()
@@ -1365,30 +1433,29 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
 
         Duke Energy provides hourly data all the way back to ~3 years.
 
-        Returns a tuple of (usage, interval) where interval is "HOURLY" or "DAILY".
+        Returns a tuple of (usage, interval): usage keyed by read start, oldest
+        first, and interval "HOURLY" or "DAILY".
         """
-        tz = await dt_util.async_get_time_zone(_DUKE_TZ)
         lookback = timedelta(days=30)
         one = timedelta(days=1)
         if start_time is None:
             # Max 3 years of data
-            start = dt_util.now(tz) - timedelta(days=3 * 365)
+            start = dt_util.now(_DUKE_TZ) - timedelta(days=3 * 365)
         else:
-            start = datetime.fromtimestamp(start_time, tz=tz) - lookback
+            start = datetime.fromtimestamp(start_time, tz=_DUKE_TZ) - lookback
         agreement_date = dt_util.parse_datetime(meter["agreementActiveDate"])
         if agreement_date is not None:
-            start = max(agreement_date.replace(tzinfo=tz), start)
+            start = max(agreement_date.replace(tzinfo=_DUKE_TZ), start)
 
         start = start.replace(hour=0, minute=0, second=0, microsecond=0)
-        end = dt_util.now(tz).replace(hour=0, minute=0, second=0, microsecond=0) - one
+        end = (
+            dt_util.now(_DUKE_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+            - one
+        )
         _LOGGER.debug("Data lookup range: %s - %s", start, end)
 
-        if meter["serviceType"] == "GAS":
-            run_interval = "DAILY"
-            run_period = "WEEK"
-        else:
-            run_interval = "HOURLY"
-            run_period = "DAY"
+        service = SERVICE_TYPES[meter["serviceType"]]
+        run_interval, run_period = service.interval, service.period
 
         start_step = max(end - lookback, start)
         end_step = end
@@ -1402,17 +1469,14 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                 end_step,
             )
             try:
-                # Get data
-                with _translate_auth_errors():
-                    results = await self.api.get_energy_usage(
-                        meter["serialNum"],
-                        run_interval,
-                        run_period,
-                        start_step,
-                        end_step,
-                    )
+                results = await self._async_fetch_history_window(
+                    meter, run_interval, run_period, start_step, end_step
+                )
 
-                usage = {**results["data"], **usage}
+                # Windows run newest first and do not overlap; should one
+                # ever repeat a read, the newer window's value is kept.
+                for read_start, reading in results["data"].items():
+                    usage.setdefault(read_start, reading)
 
                 for missing in results["missing"]:
                     _LOGGER.debug("Missing data: %s", missing)
@@ -1445,7 +1509,33 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                 ) from err
 
         _LOGGER.debug("Got %s meter usage reads", len(usage))
-        return usage, run_interval
+        # Oldest first: the caller accumulates the running sum in this order,
+        # so it must not depend on how the windows or the API ordered reads.
+        return dict(sorted(usage.items())), run_interval
+
+    async def _async_fetch_history_window(
+        self,
+        meter: dict[str, Any],
+        interval: str,
+        period: str,
+        start: datetime,
+        end: datetime,
+    ) -> dict[str, Any]:
+        """
+        Fetch one window of usage history.
+
+        A CDN refusal fails the poll as _translate_auth_errors would, but
+        names the meter and window like any other failed history request.
+        """
+        with _translate_auth_errors():
+            try:
+                return await self.api.get_energy_usage(
+                    meter["serialNum"], interval, period, start, end
+                )
+            except DukeEnergyBlockedError as err:
+                raise UpdateFailed(
+                    self._history_retry_msg(meter, start, end, err)
+                ) from err
 
     @staticmethod
     def _history_retry_msg(

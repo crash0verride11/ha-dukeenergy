@@ -12,7 +12,12 @@ from homeassistant.components.recorder import (
     get_instance,  # pyright: ignore[reportPrivateImportUsage]
 )
 from homeassistant.components.recorder.statistics import list_statistic_ids
-from homeassistant.config_entries import SOURCE_REAUTH, ConfigFlowResult, OptionsFlow
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    ConfigEntryState,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.core import callback
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers.selector import (
@@ -32,13 +37,14 @@ from homeassistant.helpers.selector import (
 )
 from yarl import URL
 
-from .const import DOMAIN
-from .coordinator import _SUPPORTED_METER_TYPES, DukeEnergyConfigEntry
-from .oauth import DukeEnergyOAuth2Implementation
+from .const import DOMAIN, SERVICE_TYPES
+from .oauth import DukeEnergyOAuth2Implementation, InvalidIdTokenError
 
 if TYPE_CHECKING:
     import asyncio
     from collections.abc import Mapping
+
+    from .coordinator import DukeEnergyConfigEntry, DukeEnergyCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -227,21 +233,39 @@ class DukeEnergyOAuth2FlowHandler(
             return self.async_show_form(step_id="reauth_confirm")
         return await self.async_step_user()
 
+    async def async_step_creation(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """
+        Exchange the code for tokens, aborting on an unusable id_token.
+
+        Both sign-in paths end here. The base step only handles timeouts and
+        HTTP errors; the implementation's id_token check would otherwise
+        surface as an unhandled "Unknown error".
+        """
+        try:
+            return await super().async_step_creation(user_input)
+        except InvalidIdTokenError:
+            _LOGGER.exception("Duke Energy returned an unusable ID token")
+            return self.async_abort(reason="oauth_error")
+
     async def async_oauth_create_entry(self, data: dict[str, Any]) -> ConfigFlowResult:
         """Create an entry for the flow."""
         # Extract user info from id_token
         try:
             id_token = data["token"]["id_token"]
-            token_data = jwt.decode(id_token, options={"verify_signature": False})
-            user_id = token_data.get("internal_identifier", "").lower()
-            email = token_data.get("email", "").lower()
-        except (KeyError, ValueError):
+            claims = jwt.decode(id_token, options={"verify_signature": False})
+        except (KeyError, jwt.PyJWTError):
             _LOGGER.exception("Failed to decode ID token")
             return self.async_abort(reason="oauth_error")
 
-        if not user_id:
+        user_id = claims.get("internal_identifier")
+        if not isinstance(user_id, str) or not user_id:
             _LOGGER.error("No internal_identifier in ID token claims")
             return self.async_abort(reason="oauth_error")
+        user_id = user_id.lower()
+        email = claims.get("email")
+        email = email.lower() if isinstance(email, str) else ""
 
         await self.async_set_unique_id(user_id)
         if self.source == SOURCE_REAUTH:
@@ -261,7 +285,10 @@ class DukeEnergyOAuth2FlowHandler(
 
 # Expected price unit per meter service type, surfaced in the form so users
 # enter (or pick a sensor for) a rate that multiplies cleanly against usage.
-_EXPECTED_UNIT = {"ELECTRIC": "$/kWh", "GAS": "$/CCF"}
+def _price_unit(service_type: str) -> str:
+    """Return the unit a meter's price is entered in, e.g. "$/kWh"."""
+    return f"$/{SERVICE_TYPES[service_type].unit}"
+
 
 # Menu sentinel that finishes the flow instead of routing to a meter.
 _SAVE = "save"
@@ -289,7 +316,19 @@ class DukeEnergyOptionsFlow(OptionsFlow):
     _cost_meters: dict[str, dict[str, Any]]
     _current_serial: str
     _rebuild_task: asyncio.Task[None] | None = None
-    _rebuild_failed = False
+    # Error shown on the save form after a rebuild did not complete.
+    _save_error: str | None = None
+
+    def _coordinator(self) -> DukeEnergyCoordinator | None:
+        """
+        Return the entry's coordinator, or None while the entry is not loaded.
+
+        HA drops runtime_data when the entry unloads, which includes the gap
+        in a reload, so a dialog left open across one must check first.
+        """
+        if self.config_entry.state is not ConfigEntryState.LOADED:
+            return None
+        return self.config_entry.runtime_data
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -297,12 +336,13 @@ class DukeEnergyOptionsFlow(OptionsFlow):
         """Show the meter menu and route to the chosen meter or to Save."""
         if not hasattr(self, "_meters"):
             # Setup registers the meters before the entry loads, so this needs
-            # no Duke request.
-            coordinator = self.config_entry.runtime_data
+            # no Duke request. meter_info holds supported meters only.
+            coordinator = self._coordinator()
+            if coordinator is None:
+                return self.async_abort(reason="not_loaded")
             self._meters = {
                 serial: info.service_type
                 for serial, info in coordinator.meter_info.items()
-                if info.service_type in _SUPPORTED_METER_TYPES
             }
             if not self._meters:
                 return self.async_abort(reason="no_meters")
@@ -345,7 +385,7 @@ class DukeEnergyOptionsFlow(OptionsFlow):
         if mode == "sensor":
             detail = config.get("entity_id", "?")
         elif mode == "static":
-            unit = _EXPECTED_UNIT.get(service_type, "")
+            unit = _price_unit(service_type)
             detail = f"{config.get('price')} {unit}".strip()
         else:
             detail = "Off"
@@ -414,7 +454,7 @@ class DukeEnergyOptionsFlow(OptionsFlow):
                         min=0,
                         step="any",
                         mode=NumberSelectorMode.BOX,
-                        unit_of_measurement=_EXPECTED_UNIT.get(service_type, ""),
+                        unit_of_measurement=_price_unit(service_type),
                     )
                 ),
             }
@@ -425,7 +465,7 @@ class DukeEnergyOptionsFlow(OptionsFlow):
             errors=errors,
             description_placeholders={
                 "meter": f"{service_type.capitalize()} meter {serial}",
-                "unit": _EXPECTED_UNIT.get(service_type, ""),
+                "unit": _price_unit(service_type),
             },
         )
 
@@ -441,28 +481,40 @@ class DukeEnergyOptionsFlow(OptionsFlow):
             self.hass.config_entries.async_update_entry(
                 self.config_entry, options=self._options()
             )
+            coordinator = self._coordinator()
             if not user_input.get("backfill_cost", False):
                 # Apply the new settings now rather than at the next poll,
-                # which can be a day away. Needs only the recorder.
-                self.config_entry.async_create_background_task(
-                    self.hass,
-                    self.config_entry.runtime_data.async_update_costs(),
-                    name="duke_energy_cost_update",
-                )
+                # which can be a day away. Needs only the recorder. While the
+                # entry is not loaded, its first poll after setup applies them.
+                if coordinator is not None:
+                    self.config_entry.async_create_background_task(
+                        self.hass,
+                        coordinator.async_update_costs(),
+                        name="duke_energy_cost_update",
+                    )
                 return await self.async_step_finish()
-            self._rebuild_task = self.hass.async_create_task(
-                self.config_entry.runtime_data.async_rebuild_costs(),
-                name="duke_energy_cost_rebuild",
-            )
-            # Always show progress first, even if the task already finished:
-            # HA resubmits this step's input after a progress-done result, so
-            # going straight to done would start another rebuild. The flow
-            # manager advances to the rebuild step once the task is done.
-            return self.async_show_progress(
-                step_id="rebuild",
-                progress_action="rebuild_cost",
-                progress_task=self._rebuild_task,
-            )
+            if coordinator is None:
+                # The settings are saved; offer the rebuild again once the
+                # entry has loaded.
+                self._save_error = "cost_rebuild_not_loaded"
+            else:
+                # Owned by the entry, so a reload cancels it rather than
+                # leaving the old coordinator writing costs beside the new one.
+                self._rebuild_task = self.config_entry.async_create_background_task(
+                    self.hass,
+                    coordinator.async_rebuild_costs(),
+                    name="duke_energy_cost_rebuild",
+                )
+                # Always show progress first, even if the task already
+                # finished: HA resubmits this step's input after a
+                # progress-done result, so going straight to done would start
+                # another rebuild. The flow manager advances to the rebuild
+                # step once the task is done.
+                return self.async_show_progress(
+                    step_id="rebuild",
+                    progress_action="rebuild_cost",
+                    progress_task=self._rebuild_task,
+                )
 
         # Backfill always defaults to off: it is a one-shot action, so it
         # should never persist as enabled.
@@ -472,7 +524,7 @@ class DukeEnergyOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="save",
             data_schema=schema,
-            errors={"base": "cost_rebuild_failed"} if self._rebuild_failed else None,
+            errors={"base": self._save_error} if self._save_error else None,
         )
 
     async def async_step_rebuild(
@@ -489,15 +541,21 @@ class DukeEnergyOptionsFlow(OptionsFlow):
                 progress_task=task,
             )
         self._rebuild_task = None
+        if task.cancelled():
+            # The entry unloaded mid-rebuild. result() would raise
+            # CancelledError into this step; offer a retry instead.
+            _LOGGER.warning("Duke Energy cost backfill was cancelled")
+            self._save_error = "cost_rebuild_not_loaded"
+            return self.async_show_progress_done(next_step_id="save")
         try:
             task.result()
         except Exception:
             # Report recorder and pricing failures in the dialog, which offers
             # a retry from the save step.
             _LOGGER.exception("Could not backfill Duke Energy costs")
-            self._rebuild_failed = True
+            self._save_error = "cost_rebuild_failed"
             return self.async_show_progress_done(next_step_id="save")
-        self._rebuild_failed = False
+        self._save_error = None
         return self.async_show_progress_done(next_step_id="finish")
 
     async def async_step_finish(

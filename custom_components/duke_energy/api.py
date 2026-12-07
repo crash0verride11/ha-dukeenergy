@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import logging
-from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 from aiodukeenergy_co import AbstractDukeEnergyAuth, DukeEnergyAuthError
 from aiohttp import ClientResponseError
 
+from .oauth import is_rejected_refresh
+
 if TYPE_CHECKING:
     import aiohttp
     from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
-
-_LOGGER = logging.getLogger(__name__)
 
 
 class DukeEnergyAuth(AbstractDukeEnergyAuth):
@@ -37,15 +35,11 @@ class DukeEnergyAuth(AbstractDukeEnergyAuth):
         # async_setup_entry makes the same distinction for the initial refresh.
         # Here it covers refreshes during polling, where only a
         # DukeEnergyAuthError reaches the coordinator as a reauth trigger; a
-        # busy endpoint (408/429) or an outage propagates as a failed poll.
+        # busy endpoint or an outage propagates as a failed poll.
         try:
             await self._oauth_session.async_ensure_token_valid()
         except ClientResponseError as err:
-            if (
-                HTTPStatus.BAD_REQUEST <= err.status < HTTPStatus.INTERNAL_SERVER_ERROR
-                and err.status
-                not in (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
-            ):
+            if is_rejected_refresh(err):
                 msg = "OAuth refresh was rejected"
                 raise DukeEnergyAuthError(msg) from err
             raise

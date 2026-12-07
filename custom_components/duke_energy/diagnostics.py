@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
+from .coordinator import CONSUMPTION_SUFFIX, COST_SUFFIX, TEMPERATURE_SUFFIX
+
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
@@ -100,9 +102,9 @@ async def async_get_config_entry_diagnostics(
                 for statistic_id in coordinator.statistic_ids
             )
             for kind, suffix in (
-                ("consumption", "_energy_consumption"),
-                ("cost", "_energy_cost"),
-                ("temperature", "_temperature"),
+                ("consumption", CONSUMPTION_SUFFIX),
+                ("cost", COST_SUFFIX),
+                ("temperature", TEMPERATURE_SUFFIX),
             )
         },
     }

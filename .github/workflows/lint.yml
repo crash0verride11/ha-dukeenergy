@@ -3,10 +3,10 @@ name: Lint
 on:
   push:
     branches:
-      - "ha-dukeenergy-aio"
+      - "main"
   pull_request:
     branches:
-      - "ha-dukeenergy-aio"
+      - "main"
 
 permissions: {}
 

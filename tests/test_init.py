@@ -11,13 +11,21 @@ from aiohttp import ClientConnectorError, ClientResponseError
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import config_entry_oauth2_flow
+from homeassistant.helpers import device_registry as dr
 
 from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
 
-from custom_components.duke_energy import async_migrate_entry, async_setup_entry
+from custom_components.duke_energy import (
+    async_migrate_entry,
+    async_remove_config_entry_device,
+    async_setup,
+    async_setup_entry,
+)
 from custom_components.duke_energy.api import DukeEnergyAuth
 from custom_components.duke_energy.const import DOMAIN
-from custom_components.duke_energy.coordinator import DukeEnergyCoordinator
+from custom_components.duke_energy.coordinator import DukeEnergyCoordinator, MeterInfo
+from custom_components.duke_energy.oauth import DukeEnergyOAuth2Implementation
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from .conftest import _make_id_token
@@ -380,3 +388,69 @@ async def test_remove_entry_keeps_statistics_while_another_login_remains(
     # would be collateral damage; the recorder is not consulted at all.
     mock_list.assert_not_called()
     recorder_instance.async_clear_statistics.assert_not_called()
+
+
+def _register_device(
+    hass: HomeAssistant, entry: MockConfigEntry, identifier: str
+) -> dr.DeviceEntry:
+    """Create a device for the entry with a single Duke Energy identifier."""
+    return dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, identifier)}
+    )
+
+
+@pytest.mark.parametrize(
+    ("identifier", "removable"),
+    [
+        ("123", False),
+        ("account_src-1", False),
+        ("999", True),
+        ("account_src-9", True),
+    ],
+    ids=["current_meter", "current_account", "stale_meter", "stale_account"],
+)
+async def test_remove_device_only_when_duke_no_longer_reports_it(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    enable_custom_integrations: None,
+    identifier: str,
+    removable: bool,  # noqa: FBT001
+) -> None:
+    """Devices for meters and accounts Duke still reports cannot be deleted."""
+    mock_config_entry.add_to_hass(hass)
+    mock_config_entry.mock_state(hass, ConfigEntryState.LOADED)
+    coordinator = Mock()
+    coordinator.meter_info = {"123": MeterInfo("ELECTRIC", "src-1")}
+    coordinator.account_info = {"src-1": "acct-1"}
+    mock_config_entry.runtime_data = coordinator
+    device = _register_device(hass, mock_config_entry, identifier)
+
+    assert (
+        await async_remove_config_entry_device(hass, mock_config_entry, device)
+        is removable
+    )
+
+
+async def test_remove_device_refused_while_not_loaded(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    enable_custom_integrations: None,
+) -> None:
+    """With the entry not loaded the current meters are unknown: keep devices."""
+    mock_config_entry.add_to_hass(hass)
+    mock_config_entry.mock_state(hass, ConfigEntryState.SETUP_RETRY)
+    device = _register_device(hass, mock_config_entry, "999")
+
+    assert (
+        await async_remove_config_entry_device(hass, mock_config_entry, device) is False
+    )
+
+
+async def test_setup_registers_oauth_implementation(hass: HomeAssistant) -> None:
+    """The OAuth implementation is registered once, when the integration loads."""
+    assert await async_setup(hass, {})
+
+    implementations = await config_entry_oauth2_flow.async_get_implementations(
+        hass, DOMAIN
+    )
+    assert isinstance(implementations[DOMAIN], DukeEnergyOAuth2Implementation)

@@ -11,26 +11,28 @@ This is a fork of [hunterjm](https://github.com/hunterjm/ha-dukeenergy)'s work w
 - Account and meter entities:
   - Account entities: Update progress (`Status`), when the integration last polled (`Last updated`) and will next poll (`Next scheduled update`), `Cost last bill cycle`, `Cost this time last year`, `Bill balance`, `Bill due date`, `Bill status`
   - Meter entities: When each meter last received new data (`Last changed`), `Usage last bill cycle`, `Usage this bill cycle`,  `Usage this time last year`
-- Authentication: both manual sign-in without an extension, and a new generic extension, HA OAuth Assist, for Chrome and Firefox
+- Authentication: both manual sign-in without an extension, and a new generic extension, OAuth Assist for HA, for Chrome and Firefox
 - Background first usage history retrieval — devices appear right away and the `Status` entity tracks the download
 - Privacy — the entry title is a masked email and logs no longer show your email, address, or sign-in tokens
 
 ### AI Transparency
-Within the last year I've more heavily used AI to work on this integration. I'm a code-savvy, Python-literate amateur who knows enough to spot when Claude is being a complete idiot, writing some convoluted insanity, or, typically, just making bad judgment calls. I review each line of the code committed and consistently find areas to improve, challenge, or completely re-think. I try to add a human touch to the release notes for changes or features I considered, investigated, tested, captured traffic for, and spent time on. I let AI write some of the more tedious fix notes and backports from other forks, making sure appropriate credit is added. AI is not where I started, but I wouldn't have had the time to get past adding gas support without it.
+Within the last year I've more heavily used AI to work on this integration. I'm a code-savvy, Python-literate amateur who knows enough to spot when Claude is being a complete idiot, writing some convoluted insanity, or, typically, just making bad judgment calls not based in reality. I review the code committed and consistently find areas to improve, challenge, or completely re-consider. I try to add a human touch to the release notes for changes or features I considered, investigated, tested, captured traffic for, and generally spent time on. I let AI write some of the more tedious fix notes and backports from other forks, making sure appropriate credit is added. AI is not where I started, but I wouldn't have had the time to get past adding gas support without it.
 
 ## Why?
 
-In November 2025, Duke Energy migrated their API authentication to use Auth0 which broke the existing core integration. In order to get around this, we needed to build a custom Chrome extension that captured the OAuth callback from the mobile app flow to restore functionality. Because of the extensive and limited configuration options, it was decided that this integration would be better served as a custom integration than to try and put it back in core.
+Duke Energy was a Home Assistant core integration maintained by @hunterjm until 2026.3, when he removed it ([home-assistant/core#164282](https://github.com/home-assistant/core/pull/164282)) after Duke's November 2025 switch to Auth0 broke the integration. This fork continues his custom integration, and is built on [aiodukeenergy-co](https://github.com/crash0verride11/aiodukeenergy), my fork of the underlying API library, which adds gas, billing and privacy features while keeping up with Duke's frequent API changes. It isn't affiliated with Home Assistant, so please report issues here, not to Home Assistant.
 
 ## Install
 > [!IMPORTANT]
 > A browser extension is recommended for easy authentication with Duke Energy, but a manual option is now available, instructions below.
 
+<!-- ha-marketplace:exclude-start -->
 ### Add the Integration
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=crash0verride11&repository=ha-dukeenergy&category=integration)
+<!-- ha-marketplace:exclude-end -->
 
-### HA OAuth Assist (Chrome and Firefox extensions)
+### OAuth Assist for HA (Chrome and Firefox extensions)
 
 This new extension is effectively the same as the original, but generic, designed for use across multiple authentication platforms. Future extension development will be focused on this one moving forward.
 
@@ -51,7 +53,7 @@ This new extension is effectively the same as the original, but generic, designe
 The previous Duke Energy-specific extension will continue to work for the time being and is available for [download here](https://github.com/crash0verride11/aiodukeenergy/releases/download/latest/chrome-extension.zip), however I will no longer be maintaining it.
 
 #### Safari Extension
->I intend to eventually publish a Safari version of HA OAuth Assist to replace this integration-specific extension. 
+>I intend to eventually publish a Safari version of OAuth Assist for HA to replace this integration-specific extension. 
 
 The current integration specific extension needs updating to work with Duke and I don't intend to maintain it. The last version can be found on the [safari-extension](https://github.com/crash0verride11/aiodukeenergy/tree/safari-extension) branch of aiodukeenergy-co.
 
@@ -59,13 +61,16 @@ The current integration specific extension needs updating to work with Duke and 
 > On non-iOS devices, manually configuring the browser's user agent is required.
 
 1. Make the integration identify as an iPhone. Duke rejects desktop browsers after authentication:
-   - **Firefox:** `about:config` → add a **String** named
-     `general.useragent.override` with the iPhone value below. Firefox has no
-     per-site override, so reset the pref when you are done.
-   - **Safari Desktop:** enable the Develop menu, then
-     **Develop → User Agent → Safari — iOS 18 — iPhone**.
    - **Chrome/Edge:** DevTools (`F12`) → device toolbar (`Ctrl+Shift+M`) →
      iPhone.
+   - **Firefox:** Responsive Design Mode (`Opt+Cmd+M` on Mac,
+     `Ctrl+Shift+M` on Windows/Linux) → change the **Responsive** device
+     dropdown to an iPhone, then load the sign-in link in that tab.
+   - **Safari Desktop:** enable the Develop menu, then
+     **Develop → User Agent → Safari — iOS 18 — iPhone**.
+
+   In Chrome/Edge and Firefox, if the sign-in page was already open before you
+   turned on device emulation, reload it so Duke sees the iPhone User-Agent.
 2. Start the integration (or reauthentication), choose **Guided manual
    sign-in**, and open the sign-in link in that tab. Sign in.
 3. Duke lands on a "Not Found" page whose address ends in `?code=…&state=…`.
@@ -74,12 +79,6 @@ The current integration specific extension needs updating to work with Duke and 
    repeat from step 1 with a fresh sign-in link.
 
 Keep the setup form open until you submit the URL. Treat that URL as a sign-in credential and keep it out of issue reports and screenshots. You can reset your User-Agent when you are done.
-
-iPhone User-Agent:
-
-```
-Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1
-```
 
 #### If the sign-in fails
 

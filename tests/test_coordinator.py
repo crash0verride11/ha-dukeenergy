@@ -12,25 +12,47 @@ from freezegun.api import FrozenDateTimeFactory
 
 from aiodukeenergy_co import DukeEnergyAuthError, DukeEnergyBlockedError
 from aiohttp import ClientConnectorError, ClientResponseError
-from homeassistant.components.recorder.models import StatisticMeanType
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.models import (
+    StatisticData,
+    StatisticMeanType,
+    StatisticMetaData,
+)
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    statistics_during_period,
+)
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import UnitOfEnergy, UnitOfTemperature, UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
 
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
+from pytest_homeassistant_custom_component.components.recorder.common import (
+    async_wait_recording_done,
+)
 
 from custom_components.duke_energy.const import (
     DOMAIN,
     STATUS_FAILED,
     STATUS_FETCHING,
+    STATUS_RECORDING,
 )
-from custom_components.duke_energy.coordinator import DukeEnergyCoordinator, MeterInfo
+from custom_components.duke_energy import coordinator as coordinator_module
+from custom_components.duke_energy.coordinator import (
+    DukeEnergyCoordinator,
+    MeterInfo,
+    _MeterSeries,
+    _temperature_statistic_id,
+    account_device_identifier,
+    meter_device_identifier,
+)
 
 from .conftest import BILLING_CYCLES_PAYLOAD, StatsStore
 
@@ -161,8 +183,9 @@ async def test_update(
 
     assert coordinator.last_update_success is True
     assert mock_api_with_meters.get_meters.call_count == 2
-    _, incremental_stats = _call_for(stats_store, consumption_id)
-    assert incremental_stats == []
+    # Nothing new to write, so no second insert: an empty one would only
+    # queue a recorder job that rewrites the metadata.
+    assert len(_inserts_for(stats_store, consumption_id)) == 1
 
 
 async def test_blocked_request_fails_poll_without_reauth(
@@ -559,6 +582,110 @@ async def test_gas_consumption_resumes_across_noon_offset(
     assert [r["sum"] for r in rows] == pytest.approx([20.0, 21.5, 24.0])
 
 
+async def test_consumption_sum_follows_time_not_response_order(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Reads the API returns out of order still sum oldest first."""
+    freezer.move_to(datetime(2026, 6, 15, 6, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    hours = [datetime(2026, 6, 14, hour, tzinfo=_ET) for hour in (1, 2, 3)]
+    _usage_by_serial(
+        mock_api_with_meters,
+        {
+            "123": {
+                hours[2]: {"energy": 3.0, "temperature": 70},
+                hours[0]: {"energy": 1.0, "temperature": 70},
+                hours[1]: {"energy": 2.0, "temperature": 70},
+            }
+        },
+    )
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success is True
+    _, inserted = _call_for(stats_store, _CONSUMPTION_ID)
+    assert [s["start"] for s in inserted] == hours
+    assert [s["sum"] for s in inserted] == pytest.approx([1.0, 3.0, 6.0])
+
+
+async def test_gas_baseline_kept_when_home_timezone_is_east_of_eastern(
+    recorder_mock: object,
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_gas_meter: AsyncMock,
+) -> None:
+    """
+    The stored baseline day is not added again under a non-Eastern HA zone.
+
+    Uses the real recorder: daily rows sit at noon ET, and a "day" query
+    re-buckets them to midnight in HA's own zone. With HA on UTC, that
+    bucket starts before Duke's midnight-ET read for the same day, which
+    used to re-add the baseline day on top of a sum that already held it.
+    """
+    await hass.config.async_set_time_zone("UTC")
+    mock_config_entry.add_to_hass(hass)
+    # The real recorder rejects the fixture's "src-2" in a statistic ID.
+    mock_api_with_gas_meter.get_meters.return_value["456"]["account"]["srcAcctId"] = (
+        "2002"
+    )
+    gas_id = "duke_energy:gas_456_energy_consumption"
+    today = dt_util.now(_ET).date()
+    days = [
+        datetime.combine(today - timedelta(days=back), time.min, tzinfo=_ET)
+        for back in (3, 2, 1)
+    ]
+    async_add_external_statistics(
+        hass,
+        StatisticMetaData(
+            mean_type=StatisticMeanType.NONE,
+            has_sum=True,
+            name="Duke Energy Gas 456 Consumption",
+            source=DOMAIN,
+            statistic_id=gas_id,
+            unit_class="volume",
+            unit_of_measurement=UnitOfVolume.CENTUM_CUBIC_FEET,
+        ),
+        [StatisticData(start=days[0] + timedelta(hours=12), state=2.0, sum=20.0)],
+    )
+    await async_wait_recording_done(hass)
+    _usage_by_serial(
+        mock_api_with_gas_meter,
+        {
+            "456": {
+                days[0]: {"energy": 3.0, "temperature": 68},  # baseline, kept
+                days[1]: {"energy": 1.5, "temperature": 68},
+                days[2]: {"energy": 2.5, "temperature": 68},
+            }
+        },
+    )
+    coordinator = DukeEnergyCoordinator(
+        hass, mock_api_with_gas_meter, mock_config_entry
+    )
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    await async_wait_recording_done(hass)
+
+    assert coordinator.last_update_success is True
+    stored = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        days[0],
+        None,
+        {gas_id},
+        "hour",
+        None,
+        {"sum"},
+    )
+    assert [row["sum"] for row in stored[gas_id]] == pytest.approx([20.0, 21.5, 24.0])
+
+
 async def test_temperature_daily_rows_at_noon(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
@@ -747,8 +874,23 @@ async def test_history_rejected_range_ends_backfill(
         (ClientResponseError(Mock(), (), status=408), "(HTTP 408)"),
         (TimeoutError(), "(timed out)"),
         (ClientConnectorError(Mock(), OSError("dns")), "(ClientConnectorError: "),
+        (
+            DukeEnergyBlockedError(
+                "Duke Energy request to /account/usage/graph blocked: 200 (text/html)"
+            ),
+            "(Duke Energy request to /account/usage/graph blocked: 200 (text/html))",
+        ),
     ],
-    ids=["401", "403", "5xx", "429", "408", "timeout", "network"],
+    ids=[
+        "401",
+        "403",
+        "5xx",
+        "429",
+        "408",
+        "timeout",
+        "network",
+        "blocked",
+    ],
 )
 async def test_history_outage_fails_poll_without_partial_import(
     hass: HomeAssistant,
@@ -887,6 +1029,96 @@ async def test_refresh_in_flight_at_shutdown_does_not_reschedule(
     assert coordinator._unsub_scheduled is None
 
 
+async def test_unload_cancels_scheduled_poll_in_flight(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A timer-started poll belongs to the entry, so unloading cancels it."""
+    freezer.move_to(datetime(2026, 6, 15, 6, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    first = coordinator.next_poll_time
+    assert first is not None
+
+    started = asyncio.Event()
+    cancelled = False
+
+    async def _hang() -> dict:
+        nonlocal cancelled
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        return {}
+
+    mock_api_with_meters.get_meters.side_effect = _hang
+    freezer.move_to(first + timedelta(seconds=1))
+    async_fire_time_changed(hass)
+    async with asyncio.timeout(1):
+        await started.wait()
+
+    await mock_config_entry._async_process_on_unload(hass)
+
+    assert cancelled
+    # The cancelled poll's finally did not re-arm the timer.
+    assert coordinator._unsub_scheduled is None
+
+
+async def test_recorder_that_never_commits_fails_the_poll(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recorder wait that never resolves fails the poll and reschedules."""
+    monkeypatch.setattr(
+        coordinator_module, "_RECORDER_FLUSH_TIMEOUT", timedelta(milliseconds=10)
+    )
+    # Never resolve the SynchronizeTask's future.
+    stats_store.recorder.queue_task = Mock()
+    mock_config_entry.add_to_hass(hass)
+    _set_cost_meters(hass, mock_config_entry, {"123": {"mode": "static", "price": 0.1}})
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success is False
+    assert isinstance(coordinator.last_exception, UpdateFailed)
+    assert coordinator.status == STATUS_FAILED
+    assert coordinator.next_poll_time is not None
+    assert not coordinator._cost_lock.locked()
+
+
+async def test_recorder_wait_timeout_keeps_recording_status(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The background status flip gives up quietly if nothing commits."""
+    monkeypatch.setattr(
+        coordinator_module, "_RECORDER_FLUSH_TIMEOUT", timedelta(milliseconds=10)
+    )
+    stats_store.recorder.queue_task = Mock()
+    mock_config_entry.add_to_hass(hass)
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+    coordinator.status = STATUS_RECORDING
+
+    await coordinator._async_wait_for_recorder()
+
+    assert coordinator.status == STATUS_RECORDING
+
+
 async def test_cost_incremental_electric(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
@@ -910,7 +1142,7 @@ async def test_cost_incremental_electric(
     assert metadata["name"] == "Duke Energy Electric 123 Cost"
     assert metadata["has_sum"] is True
     assert metadata["mean_type"] == StatisticMeanType.NONE
-    assert metadata["unit_of_measurement"] == (hass.config.currency or "USD")
+    assert metadata["unit_of_measurement"] == hass.config.currency
 
     assert len(statistics) == 1
     assert statistics[0]["start"] == reading_ts
@@ -981,8 +1213,7 @@ async def test_cost_unpriced_interval_omitted(
     await hass.async_block_till_done()
 
     assert coordinator.last_update_success is True
-    _, statistics = _call_for(stats_store, "duke_energy:electric_123_energy_cost")
-    assert statistics == []
+    assert _inserts_for(stats_store, "duke_energy:electric_123_energy_cost") == []
 
 
 async def test_cost_gap_carried_forward(
@@ -1669,3 +1900,24 @@ async def test_cost_first_enable_without_price_history_starts_at_bill_cycle(
         inside.timestamp(),
         reading_ts.timestamp(),
     ]
+
+
+def test_statistic_ids_match_stored_history() -> None:
+    """IDs and names key stored history; changing them would start new series."""
+    assert _MeterSeries.for_meter("GAS", "456") == _MeterSeries(
+        consumption_id="duke_energy:gas_456_energy_consumption",
+        cost_id="duke_energy:gas_456_energy_cost",
+        name_prefix="Duke Energy Gas 456",
+    )
+    assert _MeterSeries.for_meter("ELECTRIC", "123").consumption_id == (
+        "duke_energy:electric_123_energy_consumption"
+    )
+    assert _temperature_statistic_id("src-2") == (
+        "duke_energy:account_src-2_temperature"
+    )
+
+
+def test_device_identifiers_match_registered_devices() -> None:
+    """Identifiers key existing devices; changing them would orphan devices."""
+    assert meter_device_identifier("123") == ("duke_energy", "123")
+    assert account_device_identifier("src-1") == ("duke_energy", "account_src-1")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import time
@@ -13,6 +14,7 @@ import pytest
 from yarl import URL
 
 from homeassistant import config_entries
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
@@ -190,6 +192,69 @@ async def test_oauth_create_entry_aborts_on_missing_user_id(
     """id_token without internal_identifier results in oauth_error abort."""
     id_token = _make_id_token({"internal_identifier": ""})
     result = await _make_flow(hass).async_oauth_create_entry(_make_oauth_data(id_token))
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "oauth_error"
+
+
+@pytest.mark.parametrize(
+    "id_token",
+    [
+        "not-a-jwt",
+        _make_id_token({"internal_identifier": 12345}),
+        _make_id_token({"internal_identifier": None}),
+    ],
+    ids=["undecodable", "numeric_user_id", "null_user_id"],
+)
+async def test_oauth_create_entry_aborts_on_unusable_claims(
+    hass: HomeAssistant,
+    id_token: str,
+) -> None:
+    """An undecodable token or a non-string user ID aborts, not crashes."""
+    result = await _make_flow(hass).async_oauth_create_entry(_make_oauth_data(id_token))
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "oauth_error"
+
+
+async def test_oauth_create_entry_ignores_non_string_email(
+    hass: HomeAssistant,
+    mock_setup_entry: AsyncMock,
+) -> None:
+    """A non-string email claim falls back to the generic title."""
+    id_token = _make_id_token({"email": None})
+
+    result = await _make_flow(hass).async_oauth_create_entry(_make_oauth_data(id_token))
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Duke Energy"
+
+
+async def test_unusable_id_token_from_exchange_aborts(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """A token response without an id_token aborts instead of 'Unknown error'."""
+    token = _make_oauth_data()["token"]
+    del token["id_token"]
+
+    # Patch the base exchange so the implementation's own id_token check runs.
+    with patch(
+        "homeassistant.helpers.config_entry_oauth2_flow"
+        ".LocalOAuth2ImplementationWithPkce.async_resolve_external_data",
+        return_value=token,
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"next_step_id": "auth"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"code": "auth-code", "state": "state"}
+        )
+        result = await hass.config_entries.flow.async_configure(result["flow_id"])
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "oauth_error"
@@ -499,14 +564,26 @@ def _entry_with_meters(hass: HomeAssistant, meters: dict) -> MockConfigEntry:
         version=2,
         minor_version=2,
         data=_make_oauth_data(),
+        state=ConfigEntryState.LOADED,
     )
     entry.add_to_hass(hass)
+    entry.runtime_data = _mock_coordinator(meters)
+    return entry
+
+
+def _mock_coordinator(meters: dict) -> Mock:
+    """Return a stand-in coordinator reporting the given meters."""
     coordinator = Mock()
     coordinator.meter_info = meters
     coordinator.async_rebuild_costs = AsyncMock()
     coordinator.async_update_costs = AsyncMock()
-    entry.runtime_data = coordinator
-    return entry
+    return coordinator
+
+
+def _mock_unloaded(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Put the entry in the state HA leaves it in after an unload."""
+    entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    del entry.runtime_data
 
 
 _ELECTRIC_METER = {"123": MeterInfo("ELECTRIC", "src-1")}
@@ -767,6 +844,92 @@ async def test_options_flow_backfill_failure_reported(
     assert rebuild.await_count == 2
 
 
+async def test_options_flow_backfill_cancelled_by_unload(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """An unload cancels the rebuild; a retry waits for the entry to load."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+    rebuild = entry.runtime_data.async_rebuild_costs
+
+    async def _hang() -> None:
+        await asyncio.Event().wait()
+
+    rebuild.side_effect = _hang
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _menu_select(hass, result["flow_id"], "123")
+    result = await _configure_meter(
+        hass, result["flow_id"], {"mode": "static", "price": 0.15}
+    )
+    result = await _save(hass, result["flow_id"], backfill=True)
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+
+    await entry._async_process_on_unload(hass)
+    _mock_unloaded(hass, entry)
+    result = await _finish_progress(hass, result)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "save"
+    assert result["errors"] == {"base": "cost_rebuild_not_loaded"}
+
+    # Retrying before the entry has loaded again reports the same.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"backfill_cost": True}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "cost_rebuild_not_loaded"}
+
+    # Once reloaded, the retry runs on the new coordinator.
+    entry.runtime_data = _mock_coordinator(_ELECTRIC_METER)
+    entry.mock_state(hass, ConfigEntryState.LOADED)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"backfill_cost": True}
+    )
+    result = await _finish_progress(hass, result)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    entry.runtime_data.async_rebuild_costs.assert_awaited_once()
+
+
+async def test_options_flow_save_while_not_loaded(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """Saving without backfill while unloaded keeps the settings for setup."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+    coordinator = entry.runtime_data
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _menu_select(hass, result["flow_id"], "123")
+    result = await _configure_meter(
+        hass, result["flow_id"], {"mode": "static", "price": 0.15}
+    )
+    _mock_unloaded(hass, entry)
+    result = await _save(hass, result["flow_id"])
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options["cost_meters"] == {"123": {"mode": "static", "price": 0.15}}
+    coordinator.async_update_costs.assert_not_called()
+
+
+async def test_options_flow_aborts_while_not_loaded(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """An entry that is not loaded has no meters to list: abort."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+    _mock_unloaded(hass, entry)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "not_loaded"
+
+
 async def test_options_flow_records_reenabled_meter(
     recorder_mock: object,
     enable_custom_integrations: object,
@@ -798,3 +961,38 @@ async def test_options_flow_records_reenabled_meter(
     )
     result = await _save(hass, result["flow_id"])
     assert entry.options["cost_reenabled"] == []
+
+
+async def test_options_flow_aborts_without_meters(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """An account with no supported meters has nothing to price: abort."""
+    entry = _entry_with_meters(hass, {})
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "no_meters"
+
+
+@pytest.mark.parametrize(
+    ("service_type", "unit"),
+    [("ELECTRIC", "$/kWh"), ("GAS", "$/CCF")],
+)
+async def test_options_flow_price_unit_follows_service_type(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+    service_type: str,
+    unit: str,
+) -> None:
+    """A meter's price is asked for per its usage unit."""
+    entry = _entry_with_meters(hass, {"123": MeterInfo(service_type, "src-1")})
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _menu_select(hass, result["flow_id"], "123")
+
+    assert result["step_id"] == "meter"
+    assert result["description_placeholders"]["unit"] == unit
