@@ -37,7 +37,7 @@ from homeassistant.helpers.selector import (
 )
 from yarl import URL
 
-from .const import DOMAIN, SERVICE_TYPES
+from .const import DOMAIN, MOBILE_REDIRECT_URI, SERVICE_TYPES
 from .oauth import DukeEnergyOAuth2Implementation, InvalidIdTokenError
 
 if TYPE_CHECKING:
@@ -213,12 +213,12 @@ class DukeEnergyOAuth2FlowHandler(
         if not self._expected_state or query.get("state") != self._expected_state:
             raise InvalidCallbackURLError(ERROR_STATE_MISMATCH)
 
+        # The redirect URI our implementation sent with the authorize request
+        # (DukeEnergyOAuth2Implementation.redirect_uri); the token exchange
+        # must repeat it.
         return {
             "code": code,
-            "state": {
-                "flow_id": self.flow_id,
-                "redirect_uri": self.flow_impl.redirect_uri,
-            },
+            "state": {"flow_id": self.flow_id, "redirect_uri": MOBILE_REDIRECT_URI},
         }
 
     async def async_step_reauth(self, _: Mapping[str, Any]) -> ConfigFlowResult:
