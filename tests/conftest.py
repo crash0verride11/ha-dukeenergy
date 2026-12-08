@@ -117,7 +117,6 @@ def mock_recorder() -> Generator[Mock]:
     a real recorder process or database.
     """
     recorder_instance = Mock()
-
     recorder_instance.async_add_executor_job = AsyncMock(side_effect=run_inline)
     recorder_instance.async_clear_statistics = Mock()
     # The coordinator's recorder wait queues a SynchronizeTask; resolve its
@@ -188,8 +187,8 @@ class StatsStore:
         _hass: object,
         _number: int,
         statistic_id: str,
-        _convert_units: bool,
-        _types: set,
+        convert_units: bool,
+        types: set,
     ) -> dict:
         """Return the most recent row for a statistic, or empty."""
         rows = self.data.get(statistic_id)

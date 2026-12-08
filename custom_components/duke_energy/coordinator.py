@@ -8,9 +8,10 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from functools import partial
 from http import HTTPStatus
 from math import isfinite
-from typing import Any, cast
+from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo
 
 from aiodukeenergy_co import DukeEnergy, DukeEnergyAuthError, DukeEnergyBlockedError
@@ -122,6 +123,9 @@ type DukeEnergyConfigEntry = ConfigEntry[DukeEnergyCoordinator]
 
 # A meter's readings keyed by read start, oldest first: energy, temperature.
 type _Usage = dict[datetime, dict[str, float | int]]
+
+# Columns get_last_statistics can return beyond a row's start and end.
+type _StatisticColumn = Literal["last_reset", "max", "mean", "min", "state", "sum"]
 
 
 @dataclass(slots=True, frozen=True)
@@ -574,21 +578,13 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         self._statistic_ids.add(statistic_id)
         _LOGGER.debug("Updating Statistics for %s", statistic_id)
 
-        last_stat = await get_instance(self.hass).async_add_executor_job(
-            get_last_statistics,
-            self.hass,
-            1,
-            statistic_id,
-            True,  # noqa: FBT003
-            {"sum"},
-        )
-        if not last_stat:
+        last_row = await self._async_last_statistic(statistic_id, {"sum"})
+        if last_row is None:
             _LOGGER.debug("Updating statistic for the first time")
             usage, interval = await self._async_get_energy_usage(meter)
             consumption_sum = 0.0
             last_stats_time = None
         else:
-            last_row = last_stat[statistic_id][0]
             usage, interval = await self._async_get_energy_usage(
                 meter,
                 last_row["start"],  # pyright: ignore[reportTypedDictNotRequiredAccess]
@@ -685,17 +681,10 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         statistic_id = _temperature_statistic_id(src_acct_id)
         self._statistic_ids.add(statistic_id)
 
-        last_stat = await get_instance(self.hass).async_add_executor_job(
-            get_last_statistics,
-            self.hass,
-            1,
-            statistic_id,
-            True,  # noqa: FBT003
-            set(),
-        )
+        last_row = await self._async_last_statistic(statistic_id, set())
         last_time = (
-            last_stat[statistic_id][0]["start"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
-            if last_stat
+            last_row["start"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
+            if last_row is not None
             else None
         )
 
@@ -726,6 +715,23 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         if statistics:
             async_add_external_statistics(self.hass, metadata, statistics)
             self._stats_queued = True
+
+    async def _async_last_statistic(
+        self, statistic_id: str, types: set[_StatisticColumn]
+    ) -> StatisticsRow | None:
+        """Return a statistic's newest stored row, or None if it has none."""
+        result = await get_instance(self.hass).async_add_executor_job(
+            partial(
+                get_last_statistics,
+                self.hass,
+                1,
+                statistic_id,
+                convert_units=True,
+                types=types,
+            )
+        )
+        rows = result.get(statistic_id)
+        return rows[0] if rows else None
 
     async def _async_wait_for_recorder(self) -> None:
         """
@@ -1048,17 +1054,12 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         _COST_FRESH_START_LIMIT before the meter's newest consumption. None
         when the meter has no consumption yet.
         """
-        last_consumption = await get_instance(self.hass).async_add_executor_job(
-            get_last_statistics,
-            self.hass,
-            1,
-            consumption_statistic_id,
-            True,  # noqa: FBT003
-            set(),
+        last_consumption = await self._async_last_statistic(
+            consumption_statistic_id, set()
         )
-        if not last_consumption:
+        if last_consumption is None:
             return None
-        newest: float = last_consumption[consumption_statistic_id][0]["start"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
+        newest: float = last_consumption["start"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
         start = newest - _COST_FRESH_START_LIMIT.total_seconds()
         cycle_start = self._cycle_start_by_account.get(src_acct_id)
         if cycle_start is not None:
@@ -1115,17 +1116,10 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         # contiguous like consumption; re-summing from the oldest bucket would
         # drop skipped intervals and corrupt the sum (a new point's sum falling
         # below the previous one's shows as negative cost).
-        last_cost_stat = await get_instance(self.hass).async_add_executor_job(
-            get_last_statistics,
-            self.hass,
-            1,
-            cost_statistic_id,
-            True,  # noqa: FBT003
-            {"sum"},
-        )
-        if last_cost_stat:
-            starting_sum = cast("float", last_cost_stat[cost_statistic_id][0]["sum"])  # pyright: ignore[reportTypedDictNotRequiredAccess]
-            last_cost_time: float | None = last_cost_stat[cost_statistic_id][0]["start"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
+        last_cost = await self._async_last_statistic(cost_statistic_id, {"sum"})
+        if last_cost is not None:
+            starting_sum = cast("float", last_cost["sum"])  # pyright: ignore[reportTypedDictNotRequiredAccess]
+            last_cost_time: float | None = last_cost["start"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
         else:
             starting_sum = 0.0
             last_cost_time = None

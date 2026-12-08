@@ -20,6 +20,7 @@ ignore = [
 "tests/**" = [
     "S101", # assert is how pytest checks
     "ARG001", # fixtures requested only for their side effects
+    "ARG002", # recorder stand-ins mirror the real signatures
     "PLR0913", # tests take many fixtures
     "PLR0917", # tests take many fixtures
     "SLF001", # tests inspect the coordinator's private state
