@@ -53,6 +53,8 @@ from .const import (
     STATUS_FAILED,
     STATUS_FETCHING,
     STATUS_RECORDING,
+    GraphPeriod,
+    ReadingInterval,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -1529,8 +1531,8 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
     async def _async_fetch_history_window(
         self,
         meter: dict[str, Any],
-        interval: str,
-        period: str,
+        interval: ReadingInterval,
+        period: GraphPeriod,
         start: datetime,
         end: datetime,
     ) -> dict[str, Any]:

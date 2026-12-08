@@ -1,6 +1,6 @@
 """Constants for the Duke Energy integration."""
 
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.const import Platform, UnitOfEnergy, UnitOfVolume
@@ -11,11 +11,19 @@ DOMAIN = "duke_energy"
 PLATFORMS = [Platform.SENSOR]
 
 
+# The usage-graph values the supported service types use: a subset of what
+# aiodukeenergy_co's get_energy_usage accepts. Left out: the MONTHLY interval
+# and the YEAR and BILLINGCYCLE periods. The bill-cycle lookup passes MONTHLY
+# and YEAR directly rather than through a service type; BILLINGCYCLE is unused.
+type ReadingInterval = Literal["HOURLY", "DAILY"]
+type GraphPeriod = Literal["DAY", "WEEK"]
+
+
 class ServiceType(NamedTuple):
     """What the integration knows about one Duke service type."""
 
-    interval: str  # one reading per hour ("HOURLY") or per day ("DAILY")
-    period: str  # the graph period Duke pairs with that interval
+    interval: ReadingInterval  # one reading per hour or per day
+    period: GraphPeriod  # the graph period Duke pairs with that interval
     # Usage unit, for the consumption statistic and the usage sensors; prices
     # are entered per this unit ("$/kWh", "$/CCF").
     unit: str
