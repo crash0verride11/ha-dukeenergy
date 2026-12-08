@@ -24,6 +24,7 @@ from homeassistant.components.recorder.models import (
     StatisticMetaData,
 )
 from homeassistant.components.recorder.statistics import (
+    StatisticsRow,
     async_add_external_statistics,
     get_last_statistics,
     statistics_during_period,
@@ -118,6 +119,9 @@ _COST_FRESH_START_LIMIT = timedelta(days=30)
 _RECORDER_FLUSH_TIMEOUT = timedelta(minutes=30)
 
 type DukeEnergyConfigEntry = ConfigEntry[DukeEnergyCoordinator]
+
+# A meter's readings keyed by read start, oldest first: energy, temperature.
+type _Usage = dict[datetime, dict[str, float | int]]
 
 
 @dataclass(slots=True, frozen=True)
@@ -430,7 +434,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             self.hass, _trigger_refresh, next_poll_time
         )
 
-    async def _async_update_data(self) -> None:  # noqa: PLR0912, PLR0915
+    async def _async_update_data(self) -> None:
         """Insert Duke Energy statistics."""
         # A refresh requested mid-backfill (e.g. update_entity) must not start
         # a second one; the running refresh reschedules in its finally.
@@ -445,12 +449,6 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         self.async_update_listeners()
         self._stats_queued = False
         today = dt_util.now(_DUKE_TZ).date()
-        yesterday = today - timedelta(days=1)
-        supported_meter_count = 0
-        yesterday_data_count = 0
-        temp_accounts_seen: set[str] = set()
-        monthly_accounts_seen: set[str] = set()
-        bill_cycle_starts: dict[str, datetime | None] = {}
 
         try:
             if self._last_successful_date == today:
@@ -463,200 +461,29 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             with _translate_auth_errors():
                 meters: dict[str, dict[str, Any]] = await self.api.get_meters()
 
+            # The bill cycle, bill amounts and temperature are account-wide,
+            # so each account's meters are updated together.
+            accounts: dict[str, dict[str, dict[str, Any]]] = {}
             for serial_number, meter in meters.items():
-                if not self._register_meter(serial_number, meter):
-                    continue
+                if self._register_meter(serial_number, meter):
+                    src_acct_id = meter["account"]["srcAcctId"]
+                    accounts.setdefault(src_acct_id, {})[serial_number] = meter
 
-                src_acct_id = meter["account"]["srcAcctId"]
-                # Before the statistics work: its early `continue`s must not
-                # skip the bill-cycle summary refresh.
-                await self._async_update_monthly_usage(
-                    serial_number, src_acct_id, monthly_accounts_seen, bill_cycle_starts
+            yesterday = today - timedelta(days=1)
+            meters_up_to_date = 0
+            for src_acct_id, account_meters in accounts.items():
+                meters_up_to_date += await self._async_update_account(
+                    src_acct_id, account_meters, yesterday
                 )
-
-                series = _MeterSeries.for_meter(meter["serviceType"], serial_number)
-                consumption_statistic_id = series.consumption_id
-                self._statistic_ids.add(consumption_statistic_id)
-                supported_meter_count += 1
-                _LOGGER.debug(
-                    "Updating Statistics for %s",
-                    consumption_statistic_id,
-                )
-
-                last_stat = await get_instance(self.hass).async_add_executor_job(
-                    get_last_statistics,
-                    self.hass,
-                    1,
-                    consumption_statistic_id,
-                    True,  # noqa: FBT003
-                    {"sum"},
-                )
-                if not last_stat:
-                    _LOGGER.debug("Updating statistic for the first time")
-                    usage, interval = await self._async_get_energy_usage(meter)
-                    consumption_sum = 0.0
-                    last_stats_time = None
-                else:
-                    usage, interval = await self._async_get_energy_usage(
-                        meter,
-                        last_stat[consumption_statistic_id][0]["start"],  # pyright: ignore[reportTypedDictNotRequiredAccess]
-                    )
-                    if not usage:
-                        _LOGGER.debug("No recent usage data. Skipping update")
-                        continue
-                    # The "hour" period returns stored rows as written (gas:
-                    # one per day, at noon ET). A "day" period would regroup
-                    # them by midnight in HA's own zone, and east of Eastern
-                    # that bucket starts before Duke's read for the same day,
-                    # so the baseline day would be added twice.
-                    stats = await get_instance(self.hass).async_add_executor_job(
-                        statistics_during_period,
-                        self.hass,
-                        min(usage.keys()),
-                        None,
-                        {consumption_statistic_id},
-                        "hour",
-                        None,
-                        {"sum"},
-                    )
-                    # The period query starts at the oldest returned read, so
-                    # it comes back empty when Duke no longer serves anything
-                    # that overlaps stored history. Resume from the last
-                    # recorded row instead of restarting the sum at zero.
-                    baseline = (
-                        stats.get(consumption_statistic_id)
-                        or last_stat[consumption_statistic_id]
-                    )[0]
-                    consumption_sum = cast(
-                        "float",
-                        baseline["sum"],  # pyright: ignore[reportTypedDictNotRequiredAccess]
-                    )
-                    last_stats_time = baseline["start"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
-
-                has_yesterday_data = any(k.date() == yesterday for k in usage)
-                yesterday_data_count += int(has_yesterday_data)
-
-                consumption_statistics = []
-
-                for start, data in usage.items():
-                    stat_start = self._stat_start(start, interval)
-                    # Compare where the row is stored (noon for daily gas),
-                    # not Duke's midnight read time.
-                    if (
-                        last_stats_time is not None
-                        and stat_start.timestamp() <= last_stats_time
-                    ):
-                        continue
-                    consumption_sum += data["energy"]
-                    consumption_statistics.append(
-                        StatisticData(
-                            start=stat_start,
-                            state=data["energy"],
-                            sum=consumption_sum,
-                        )
-                    )
-
-                consumption_metadata = StatisticMetaData(
-                    mean_type=StatisticMeanType.NONE,
-                    has_sum=True,
-                    name=f"{series.name_prefix} Consumption",
-                    source=DOMAIN,
-                    statistic_id=consumption_statistic_id,
-                    unit_class=SERVICE_TYPES[meter["serviceType"]].unit_class,
-                    unit_of_measurement=SERVICE_TYPES[meter["serviceType"]].unit,
-                )
-
-                _LOGGER.debug(
-                    "Adding %s statistics for %s",
-                    len(consumption_statistics),
-                    consumption_statistic_id,
-                )
-                # Only with rows: an empty write still queues a recorder job
-                # that just rewrites the metadata, on every poll.
-                if consumption_statistics:
-                    async_add_external_statistics(
-                        self.hass, consumption_metadata, consumption_statistics
-                    )
-                    self._stats_queued = True
-                    if has_yesterday_data:
-                        # Only the newest day counts as a change: every
-                        # update writes rows for polled period while
-                        # Duke still has nothing for yesterday.
-                        self.meter_last_updated[serial_number] = dt_util.utcnow()
-
-                # Temperature statistic (first meter per account only)
-                account_number = meter["account"]["accountNumber"]
-                if account_number in temp_accounts_seen:
-                    continue
-                temp_accounts_seen.add(account_number)
-
-                temperature_statistic_id = _temperature_statistic_id(src_acct_id)
-                self._statistic_ids.add(temperature_statistic_id)
-
-                last_temp_stat = await get_instance(self.hass).async_add_executor_job(
-                    get_last_statistics,
-                    self.hass,
-                    1,
-                    temperature_statistic_id,
-                    True,  # noqa: FBT003
-                    set(),
-                )
-                last_temp_time = (
-                    last_temp_stat[temperature_statistic_id][0]["start"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
-                    if last_temp_stat
-                    else None
-                )
-
-                daily_temps: dict[date, list] = {}
-                for start, data in usage.items():
-                    if data["temperature"] is None:
-                        continue
-                    daily_temps.setdefault(start.date(), []).append(data["temperature"])
-
-                temperature_statistics = []
-                for day, temps in sorted(daily_temps.items()):
-                    stat_start = datetime.combine(day, time(12, 0), tzinfo=_DUKE_TZ)
-                    if (
-                        last_temp_time is not None
-                        and stat_start.timestamp() <= last_temp_time
-                    ):
-                        continue
-                    temperature_statistics.append(
-                        StatisticData(start=stat_start, mean=temps[0])
-                    )
-
-                temperature_metadata = StatisticMetaData(
-                    mean_type=StatisticMeanType.ARITHMETIC,
-                    has_sum=False,
-                    name=f"Duke Energy Account {src_acct_id} Temperature",
-                    source=DOMAIN,
-                    statistic_id=temperature_statistic_id,
-                    unit_class="temperature",
-                    unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-                )
-
-                _LOGGER.debug(
-                    "Adding %s statistics for %s",
-                    len(temperature_statistics),
-                    temperature_statistic_id,
-                )
-                if temperature_statistics:
-                    async_add_external_statistics(
-                        self.hass, temperature_metadata, temperature_statistics
-                    )
-                    self._stats_queued = True
-
-                # --- End temperature statistic addition
 
             if self.account_info:
                 await self._async_update_billing_payment_info()
 
             await self._async_update_costs()
 
-            if (
-                supported_meter_count > 0
-                and yesterday_data_count == supported_meter_count
-            ):
+            # Up to date only when every supported meter has yesterday's read.
+            supported_meter_count = sum(len(m) for m in accounts.values())
+            if supported_meter_count and meters_up_to_date == supported_meter_count:
                 self._last_successful_date = today
 
         except Exception:
@@ -666,29 +493,239 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             self.async_update_listeners()
             raise
         finally:
-            self.last_poll_time = dt_util.utcnow()
-            if self.status != STATUS_FAILED:
-                if self._stats_queued:
-                    # Statistics are queued but not queryable (e.g. by the
-                    # energy dashboard) until the recorder commits them —
-                    # minutes, on an initial 3-year load. Flip when it does.
-                    self.status = STATUS_RECORDING
-                    self.config_entry.async_create_background_task(
-                        self.hass,
-                        self._async_wait_for_recorder(),
-                        name="duke_energy_recorder_wait",
-                    )
-                else:
-                    self.status = STATUS_COMPLETE
-            had_success = self._last_successful_date == today
-            if had_success:
-                _LOGGER.debug("Duke Energy data retrieval successful")
-            else:
-                _LOGGER.debug(
-                    "No new Duke Energy usage data available; "
-                    "will retry at next scheduled time"
+            self._finish_poll(had_success=self._last_successful_date == today)
+
+    def _finish_poll(self, *, had_success: bool) -> None:
+        """Record the poll's end, move the status on and schedule the next."""
+        self.last_poll_time = dt_util.utcnow()
+        if self.status != STATUS_FAILED:
+            if self._stats_queued:
+                # Statistics are queued but not queryable (e.g. by the
+                # energy dashboard) until the recorder commits them —
+                # minutes, on an initial 3-year load. Flip when it does.
+                self.status = STATUS_RECORDING
+                self.config_entry.async_create_background_task(
+                    self.hass,
+                    self._async_wait_for_recorder(),
+                    name="duke_energy_recorder_wait",
                 )
-            self._schedule_next_check(had_success=had_success)
+            else:
+                self.status = STATUS_COMPLETE
+        if had_success:
+            _LOGGER.debug("Duke Energy data retrieval successful")
+        else:
+            _LOGGER.debug(
+                "No new Duke Energy usage data available; "
+                "will retry at next scheduled time"
+            )
+        self._schedule_next_check(had_success=had_success)
+
+    async def _async_update_account(
+        self, src_acct_id: str, meters: dict[str, dict[str, Any]], yesterday: date
+    ) -> int:
+        """
+        Update one account's meters, bill-cycle summaries and temperature.
+
+        Returns how many of the account's meters have a reading for yesterday.
+        """
+        # The bill cycle is account-wide: derive its start once, through the
+        # account's first meter, and share it with the others.
+        cycle_start = await self._async_get_bill_cycle_start(
+            next(iter(meters)), src_acct_id
+        )
+        costs_updated = False
+        temperature_updated = False
+        meters_up_to_date = 0
+        for serial_number, meter in meters.items():
+            summary = await self._async_update_monthly_usage(serial_number, cycle_start)
+            # The bill amounts are account-wide too: they come from the first
+            # meter whose summary arrived.
+            if summary is not None and not costs_updated:
+                self.account_costs[src_acct_id] = {
+                    "last_cycle": _summary_value(summary, "lastPeriod", "bill"),
+                    "last_year": _summary_value(summary, "lastYearPeriod", "bill"),
+                }
+                costs_updated = True
+
+            usage, has_yesterday = await self._async_update_consumption(
+                serial_number, meter, yesterday
+            )
+            meters_up_to_date += int(has_yesterday)
+
+            # One temperature series per account, from the first meter Duke
+            # sent readings for: a meter with none has no temperatures either.
+            if usage and not temperature_updated:
+                await self._async_update_temperature(src_acct_id, usage)
+                temperature_updated = True
+
+        return meters_up_to_date
+
+    async def _async_update_consumption(
+        self, serial_number: str, meter: dict[str, Any], yesterday: date
+    ) -> tuple[_Usage, bool]:
+        """
+        Write a meter's new readings to its consumption statistic.
+
+        Returns the readings Duke sent, empty when there are no new ones, and
+        whether one of them is for yesterday.
+        """
+        series = _MeterSeries.for_meter(meter["serviceType"], serial_number)
+        statistic_id = series.consumption_id
+        self._statistic_ids.add(statistic_id)
+        _LOGGER.debug("Updating Statistics for %s", statistic_id)
+
+        last_stat = await get_instance(self.hass).async_add_executor_job(
+            get_last_statistics,
+            self.hass,
+            1,
+            statistic_id,
+            True,  # noqa: FBT003
+            {"sum"},
+        )
+        if not last_stat:
+            _LOGGER.debug("Updating statistic for the first time")
+            usage, interval = await self._async_get_energy_usage(meter)
+            consumption_sum = 0.0
+            last_stats_time = None
+        else:
+            last_row = last_stat[statistic_id][0]
+            usage, interval = await self._async_get_energy_usage(
+                meter,
+                last_row["start"],  # pyright: ignore[reportTypedDictNotRequiredAccess]
+            )
+            if not usage:
+                _LOGGER.debug("No recent usage data. Skipping update")
+                return usage, False
+            consumption_sum, last_stats_time = await self._async_consumption_baseline(
+                statistic_id, usage, last_row
+            )
+
+        has_yesterday = any(start.date() == yesterday for start in usage)
+
+        statistics = []
+        for start, data in usage.items():
+            stat_start = self._stat_start(start, interval)
+            # Compare where the row is stored (noon for daily gas),
+            # not Duke's midnight read time.
+            if (
+                last_stats_time is not None
+                and stat_start.timestamp() <= last_stats_time
+            ):
+                continue
+            consumption_sum += data["energy"]
+            statistics.append(
+                StatisticData(
+                    start=stat_start,
+                    state=data["energy"],
+                    sum=consumption_sum,
+                )
+            )
+
+        service = SERVICE_TYPES[meter["serviceType"]]
+        metadata = StatisticMetaData(
+            mean_type=StatisticMeanType.NONE,
+            has_sum=True,
+            name=f"{series.name_prefix} Consumption",
+            source=DOMAIN,
+            statistic_id=statistic_id,
+            unit_class=service.unit_class,
+            unit_of_measurement=service.unit,
+        )
+
+        _LOGGER.debug("Adding %s statistics for %s", len(statistics), statistic_id)
+        # Only with rows: an empty write still queues a recorder job
+        # that just rewrites the metadata, on every poll.
+        if statistics:
+            async_add_external_statistics(self.hass, metadata, statistics)
+            self._stats_queued = True
+            if has_yesterday:
+                # Only the newest day counts as a change: every
+                # update writes rows for polled period while
+                # Duke still has nothing for yesterday.
+                self.meter_last_updated[serial_number] = dt_util.utcnow()
+
+        return usage, has_yesterday
+
+    async def _async_consumption_baseline(
+        self, statistic_id: str, usage: _Usage, last_row: StatisticsRow
+    ) -> tuple[float, float]:
+        """
+        Return the sum and start of the stored row new readings build on.
+
+        That is the stored row of the oldest reading Duke returned: its sum is
+        kept and every later reading is rewritten on top of it, so Duke's
+        corrections replace stored values without restarting the sum.
+        """
+        # The "hour" period returns stored rows as written (gas: one per day,
+        # at noon ET). A "day" period would regroup them by midnight in HA's
+        # own zone, and east of Eastern that bucket starts before Duke's read
+        # for the same day, so the baseline day would be added twice.
+        stats = await get_instance(self.hass).async_add_executor_job(
+            statistics_during_period,
+            self.hass,
+            min(usage.keys()),
+            None,
+            {statistic_id},
+            "hour",
+            None,
+            {"sum"},
+        )
+        # The period query starts at the oldest returned read, so it comes back
+        # empty when Duke no longer serves anything that overlaps stored
+        # history. Resume from the last recorded row instead of restarting the
+        # sum at zero.
+        baseline = (stats.get(statistic_id) or [last_row])[0]
+        return (
+            cast("float", baseline["sum"]),  # pyright: ignore[reportTypedDictNotRequiredAccess]
+            baseline["start"],  # pyright: ignore[reportTypedDictNotRequiredAccess]
+        )
+
+    async def _async_update_temperature(self, src_acct_id: str, usage: _Usage) -> None:
+        """Write an account's new daily temperatures, one row per day at noon."""
+        statistic_id = _temperature_statistic_id(src_acct_id)
+        self._statistic_ids.add(statistic_id)
+
+        last_stat = await get_instance(self.hass).async_add_executor_job(
+            get_last_statistics,
+            self.hass,
+            1,
+            statistic_id,
+            True,  # noqa: FBT003
+            set(),
+        )
+        last_time = (
+            last_stat[statistic_id][0]["start"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
+            if last_stat
+            else None
+        )
+
+        daily_temps: dict[date, list] = {}
+        for start, data in usage.items():
+            if data["temperature"] is None:
+                continue
+            daily_temps.setdefault(start.date(), []).append(data["temperature"])
+
+        statistics = []
+        for day, temps in sorted(daily_temps.items()):
+            stat_start = datetime.combine(day, time(12, 0), tzinfo=_DUKE_TZ)
+            if last_time is not None and stat_start.timestamp() <= last_time:
+                continue
+            statistics.append(StatisticData(start=stat_start, mean=temps[0]))
+
+        metadata = StatisticMetaData(
+            mean_type=StatisticMeanType.ARITHMETIC,
+            has_sum=False,
+            name=f"Duke Energy Account {src_acct_id} Temperature",
+            source=DOMAIN,
+            statistic_id=statistic_id,
+            unit_class="temperature",
+            unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
+        )
+
+        _LOGGER.debug("Adding %s statistics for %s", len(statistics), statistic_id)
+        if statistics:
+            async_add_external_statistics(self.hass, metadata, statistics)
+            self._stats_queued = True
 
     async def _async_wait_for_recorder(self) -> None:
         """
@@ -882,32 +919,19 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         return derived
 
     async def _async_update_monthly_usage(
-        self,
-        serial_number: str,
-        src_acct_id: str,
-        accounts_seen: set[str],
-        bill_cycle_starts: dict[str, datetime | None],
-    ) -> None:
+        self, serial_number: str, cycle_start: datetime | None
+    ) -> dict[str, Any] | None:
         """
         Refresh a meter's bill-cycle usage summary (see sensor.py).
 
-        The billing cycle is account-wide, so its start is derived once per
-        account per poll (cached in ``bill_cycle_starts``) from the first
-        meter seen and shared by the account's meters. The summary's bill
-        amounts are likewise account-wide, so costs are stored once per
-        account from the first meter seen. A failure here only keeps the
-        previous values; it must not abort statistics ingestion.
+        Returns the summary, whose bill amounts are account-wide, or None when
+        it could not be fetched. A failure here only keeps the previous values;
+        it must not abort statistics ingestion.
         """
-        if src_acct_id not in bill_cycle_starts:
-            bill_cycle_starts[src_acct_id] = await self._async_get_bill_cycle_start(
-                serial_number, src_acct_id
-            )
-        start_date = bill_cycle_starts[src_acct_id]
-
         try:
             with _translate_auth_errors():
                 summary = await self.api.get_monthly_usage(
-                    serial_number, start_date=start_date
+                    serial_number, start_date=cycle_start
                 )
         except (TimeoutError, ClientError, UpdateFailed) as err:
             _LOGGER.warning(
@@ -915,7 +939,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                 serial_number,
                 _describe_request_error(err),
             )
-            return
+            return None
 
         self.monthly_usage[serial_number] = {
             # Without a cycle start the endpoint windows thisPeriod to just
@@ -923,18 +947,13 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             # The other periods are computed server-side regardless.
             "this_cycle": (
                 _summary_value(summary, "thisPeriod", "totalUsage")
-                if start_date is not None
+                if cycle_start is not None
                 else None
             ),
             "last_cycle": _summary_value(summary, "lastPeriod", "totalUsage"),
             "last_year": _summary_value(summary, "lastYearPeriod", "totalUsage"),
         }
-        if src_acct_id not in accounts_seen:
-            accounts_seen.add(src_acct_id)
-            self.account_costs[src_acct_id] = {
-                "last_cycle": _summary_value(summary, "lastPeriod", "bill"),
-                "last_year": _summary_value(summary, "lastYearPeriod", "bill"),
-            }
+        return summary
 
     async def _async_update_billing_payment_info(self) -> None:
         """
@@ -1423,7 +1442,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
 
     async def _async_get_energy_usage(
         self, meter: dict[str, Any], start_time: float | None = None
-    ) -> tuple[dict[datetime, dict[str, float | int]], str]:
+    ) -> tuple[_Usage, str]:
         """
         Get energy usage.
 
@@ -1459,7 +1478,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
 
         start_step = max(end - lookback, start)
         end_step = end
-        usage: dict[datetime, dict[str, float | int]] = {}
+        usage: _Usage = {}
         while True:
             _LOGGER.debug(
                 "Getting %s %s usage: %s - %s",

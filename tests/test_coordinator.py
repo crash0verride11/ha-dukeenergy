@@ -823,6 +823,79 @@ async def test_temperature_one_stat_per_account(
     assert "duke_energy:gas_456_energy_consumption" in stats_store.data
 
 
+async def test_temperature_from_first_meter_with_readings(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """
+    An account's temperature comes from its first meter Duke sent reads for.
+
+    Here the first meter is new and Duke has nothing for it yet, so its empty
+    history must not stand in for the account's temperature.
+    """
+    freezer.move_to(datetime(2026, 6, 15, 6, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    mock_api.get_meters.return_value = {
+        "123": _meter("123", "ELECTRIC", "acct-1", "src-1"),
+        "789": _meter("789", "ELECTRIC", "acct-3", "src-3"),
+        "456": _meter("456", "GAS", "acct-1", "src-1"),
+    }
+    day = datetime(2026, 6, 14, tzinfo=_ET)
+    _usage_by_serial(
+        mock_api,
+        {
+            "456": {day: {"energy": 2.0, "temperature": 66}},
+            "789": {day + timedelta(hours=1): {"energy": 1.0, "temperature": 65}},
+        },
+    )
+    coordinator = DukeEnergyCoordinator(hass, mock_api, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success is True
+    assert _CONSUMPTION_ID not in stats_store.data
+    assert [r["mean"] for r in stats_store.data[_TEMPERATURE_ID]] == [66]
+    assert [
+        r["mean"] for r in stats_store.data["duke_energy:account_src-3_temperature"]
+    ] == [65]
+
+
+async def test_account_costs_from_first_summary_that_arrives(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api: AsyncMock,
+    stats_store: StatsStore,
+) -> None:
+    """A failed summary for an account's first meter takes bill amounts from the next."""
+    mock_config_entry.add_to_hass(hass)
+    mock_api.get_meters.return_value = {
+        "123": _meter("123", "ELECTRIC", "acct-1", "src-1"),
+        "456": _meter("456", "GAS", "acct-1", "src-1"),
+    }
+    payload = mock_api.get_monthly_usage.return_value
+
+    async def _summary(serial: str, **_kwargs: object) -> dict:
+        if serial == "123":
+            raise TimeoutError
+        return payload
+
+    mock_api.get_monthly_usage.side_effect = _summary
+    coordinator = DukeEnergyCoordinator(hass, mock_api, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success is True
+    assert "123" not in coordinator.monthly_usage
+    assert coordinator.account_costs == {
+        "src-1": {"last_cycle": 185.50, "last_year": 310.00}
+    }
+
+
 def _fail_second_history_request(mock_api: AsyncMock, error: Exception) -> list:
     """Answer the first HOURLY/DAILY window, then raise on the next one."""
     calls: list = []
