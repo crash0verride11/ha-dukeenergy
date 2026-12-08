@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import time
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, Mock, patch
 
 import jwt
 import pytest
-
-from unittest.mock import AsyncMock, Mock, patch
-
 from aiohttp import ClientResponseError
-
-from homeassistant.core import HomeAssistant
 from homeassistant.helpers.config_entry_oauth2_flow import (
     LocalOAuth2ImplementationWithPkce,
 )
@@ -23,6 +20,9 @@ from custom_components.duke_energy.oauth import (
 )
 
 from .conftest import _make_id_token
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
 
 
 def _auth0_token(id_token: str | None) -> dict:
@@ -55,7 +55,8 @@ def _assert_expires_with_id_token(token: dict, id_token: str) -> None:
 
 
 async def test_refresh_token_expires_with_id_token(hass: HomeAssistant) -> None:
-    """A refreshed token expires with its id_token, not the longer access_token.
+    """
+    A refreshed token expires with its id_token, not the longer access_token.
 
     The id_token is what gets exchanged for a Duke Energy API token, so HA
     must refresh before it lapses.
@@ -159,7 +160,7 @@ async def test_nonce_fixed_per_sign_in(hass: HomeAssistant) -> None:
         (503, False),
     ],
 )
-def test_is_rejected_refresh(status: int, rejected: bool) -> None:  # noqa: FBT001
+def test_is_rejected_refresh(status: int, rejected: bool) -> None:
     """A 4xx means reauth, except 408/429 (busy); a 5xx is worth retrying."""
     err = ClientResponseError(Mock(), (), status=status)
 

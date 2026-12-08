@@ -2,23 +2,23 @@
 
 from __future__ import annotations
 
-import pytest
-
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock, patch
 
+import pytest
 from aiodukeenergy_co import DukeEnergyAuthError
 from aiohttp import ClientConnectorError, ClientResponseError
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers import device_registry as dr
-
 from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.duke_energy import (
     async_migrate_entry,
     async_remove_config_entry_device,
+    async_remove_entry,
     async_setup,
     async_setup_entry,
 )
@@ -26,9 +26,11 @@ from custom_components.duke_energy.api import DukeEnergyAuth
 from custom_components.duke_energy.const import DOMAIN
 from custom_components.duke_energy.coordinator import DukeEnergyCoordinator, MeterInfo
 from custom_components.duke_energy.oauth import DukeEnergyOAuth2Implementation
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from .conftest import _make_id_token
+from .conftest import _make_id_token, run_inline
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
 
 
 async def test_setup_entry(
@@ -92,7 +94,7 @@ async def test_setup_entry(
 async def test_setup_entry_raises_on_missing_token(
     hass: HomeAssistant,
 ) -> None:
-    """async_setup_entry raises ConfigEntryAuthFailed when token is absent (v1 entry)."""
+    """async_setup_entry raises ConfigEntryAuthFailed with no token (v1 entry)."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         version=2,
@@ -150,7 +152,7 @@ async def test_setup_entry_unusable_id_token_starts_reauth(
 async def test_migrate_v1_entry_clears_data_for_reauth(
     hass: HomeAssistant,
 ) -> None:
-    """A version 1 entry is moved to version 2 with no token, so setup asks for reauth."""
+    """A version 1 entry moves to version 2 with no token, so setup asks for reauth."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="alexander@example.com",
@@ -313,16 +315,11 @@ async def test_remove_entry_clears_statistics(
     mock_config_entry: MockConfigEntry,
 ) -> None:
     """async_remove_entry clears every statistic whose source is this domain."""
-    from custom_components.duke_energy import async_remove_entry
-
     mock_config_entry.add_to_hass(hass)
 
     recorder_instance = Mock()
 
-    async def _passthrough(func, *args, **kwargs):
-        return func(*args, **kwargs)
-
-    recorder_instance.async_add_executor_job = AsyncMock(side_effect=_passthrough)
+    recorder_instance.async_add_executor_job = AsyncMock(side_effect=run_inline)
     recorder_instance.async_clear_statistics = Mock()
 
     all_stats = [
@@ -359,8 +356,6 @@ async def test_remove_entry_keeps_statistics_while_another_login_remains(
     mock_config_entry: MockConfigEntry,
 ) -> None:
     """Removing one of two logins must not clear the shared statistics."""
-    from custom_components.duke_energy import async_remove_entry
-
     mock_config_entry.add_to_hass(hass)
     second_entry = MockConfigEntry(
         domain=DOMAIN,
@@ -414,7 +409,7 @@ async def test_remove_device_only_when_duke_no_longer_reports_it(
     mock_config_entry: MockConfigEntry,
     enable_custom_integrations: None,
     identifier: str,
-    removable: bool,  # noqa: FBT001
+    removable: bool,
 ) -> None:
     """Devices for meters and accounts Duke still reports cannot be deleted."""
     mock_config_entry.add_to_hass(hass)

@@ -5,15 +5,28 @@ from __future__ import annotations
 import base64
 import json
 import time
-from collections.abc import Generator
 from datetime import timedelta
+from typing import TYPE_CHECKING, Any
 from unittest.mock import DEFAULT, AsyncMock, Mock, patch
 
 import pytest
-
-from custom_components.duke_energy.const import DOMAIN
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.duke_energy.const import DOMAIN
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+
+
+async def run_inline[T](func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """
+    Stand in for the recorder's async_add_executor_job: run the job inline.
+
+    Calling the function, rather than returning a fixed value, keeps
+    module-level patches on the statistics helpers in effect.
+    """
+    return func(*args, **kwargs)
 
 
 def _make_id_token(
@@ -50,8 +63,9 @@ def _make_id_token(
 
 
 @pytest.fixture
-def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:  # noqa: ARG001
-    """Allow custom components to be loaded.
+def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
+    """
+    Allow custom components to be loaded.
 
     Not autouse: tests that also need ``recorder_mock`` must let the recorder set
     up before ``hass``, which an autouse hass-dependent fixture would prevent.
@@ -96,21 +110,15 @@ def mock_config_entry() -> MockConfigEntry:
 
 @pytest.fixture
 def mock_recorder() -> Generator[Mock]:
-    """Mock the HA recorder instance and all statistics helpers.
+    """
+    Mock the HA recorder instance and all statistics helpers.
 
     Patches all recorder interactions in the coordinator so tests never need
     a real recorder process or database.
     """
     recorder_instance = Mock()
 
-    # async_add_executor_job is awaited; it runs get_last_statistics /
-    # statistics_during_period synchronously.  Use a passthrough so that
-    # module-level patches on those functions are actually respected — a
-    # fixed return_value would ignore the callable argument entirely.
-    async def _passthrough(func, *args, **kwargs):
-        return func(*args, **kwargs)
-
-    recorder_instance.async_add_executor_job = AsyncMock(side_effect=_passthrough)
+    recorder_instance.async_add_executor_job = AsyncMock(side_effect=run_inline)
     recorder_instance.async_clear_statistics = Mock()
     # The coordinator's recorder wait queues a SynchronizeTask; resolve its
     # future immediately so the status flips straight to complete.
@@ -139,7 +147,8 @@ def _to_epoch(value: object) -> float:
 
 
 class StatsStore:
-    """In-memory stand-in for the recorder's statistics tables.
+    """
+    In-memory stand-in for the recorder's statistics tables.
 
     Records what the coordinator inserts via ``async_add_external_statistics``
     and answers ``get_last_statistics`` / ``statistics_during_period`` from it,
@@ -152,6 +161,7 @@ class StatsStore:
     """
 
     def __init__(self) -> None:
+        """Start with no stored statistics."""
         self.data: dict[str, list[dict]] = {}
         self.mock_add: Mock
         self.recorder: Mock
@@ -178,7 +188,7 @@ class StatsStore:
         _hass: object,
         _number: int,
         statistic_id: str,
-        _convert_units: bool,  # noqa: FBT001
+        _convert_units: bool,
         _types: set,
     ) -> dict:
         """Return the most recent row for a statistic, or empty."""
@@ -225,10 +235,7 @@ def stats_store() -> Generator[StatsStore]:
 
     recorder_instance = Mock()
 
-    async def _passthrough(func, *args, **kwargs):
-        return func(*args, **kwargs)
-
-    recorder_instance.async_add_executor_job = AsyncMock(side_effect=_passthrough)
+    recorder_instance.async_add_executor_job = AsyncMock(side_effect=run_inline)
     recorder_instance.async_clear_statistics = Mock(side_effect=store.clear)
     # The coordinator's recorder wait queues a SynchronizeTask; resolve its
     # future immediately so the status flips straight to complete.
@@ -319,7 +326,8 @@ BILLING_PAYMENT_PAYLOAD = {
 
 @pytest.fixture
 def mock_api() -> Generator[AsyncMock]:
-    """Mock the DukeEnergy client and the OAuth2 session plumbing.
+    """
+    Mock the DukeEnergy client and the OAuth2 session plumbing.
 
     Patches:
     - ``custom_components.duke_energy.DukeEnergy`` — the class instantiated in
@@ -351,7 +359,8 @@ def mock_api() -> Generator[AsyncMock]:
         def _energy_usage_dispatch(
             _serial: str, interval: str, *_args: object, **_kwargs: object
         ) -> object:
-            """Serve MONTHLY billing-cycle queries.
+            """
+            Serve MONTHLY billing-cycle queries.
 
             DEFAULT falls through to return_value, so tests can still
             override the HOURLY/DAILY data.
@@ -373,7 +382,8 @@ def mock_api() -> Generator[AsyncMock]:
 
 @pytest.fixture
 def mock_api_with_meters(mock_api: AsyncMock) -> AsyncMock:
-    """Extend mock_api with a single electric meter and one reading.
+    """
+    Extend mock_api with a single electric meter and one reading.
 
     The reading is dated yesterday: the coordinator's fetch window ends at
     yesterday midnight, so Duke never returns a reading for today, and only

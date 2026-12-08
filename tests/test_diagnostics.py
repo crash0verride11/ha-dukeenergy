@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
-
-from homeassistant.core import HomeAssistant
+from typing import TYPE_CHECKING
 
 from custom_components.duke_energy.diagnostics import (
     async_get_config_entry_diagnostics,
 )
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 
 async def test_diagnostics_redacts_identifying_material(

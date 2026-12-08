@@ -1,17 +1,14 @@
 """Tests for the Duke Energy coordinator."""
 
 import asyncio
-
-import pytest
-
 from datetime import date, datetime, time, timedelta
 from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
-from freezegun.api import FrozenDateTimeFactory
-
+import pytest
 from aiodukeenergy_co import DukeEnergyAuthError, DukeEnergyBlockedError
 from aiohttp import ClientConnectorError, ClientResponseError
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import (
     StatisticData,
@@ -29,7 +26,6 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
-
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
@@ -38,13 +34,13 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
 
+from custom_components.duke_energy import coordinator as coordinator_module
 from custom_components.duke_energy.const import (
     DOMAIN,
     STATUS_FAILED,
     STATUS_FETCHING,
     STATUS_RECORDING,
 )
-from custom_components.duke_energy import coordinator as coordinator_module
 from custom_components.duke_energy.coordinator import (
     DukeEnergyCoordinator,
     MeterInfo,
@@ -74,7 +70,9 @@ def _meter(serial: str, service_type: str, account: str, src_acct_id: str) -> di
 def _usage_by_serial(mock_api: AsyncMock, usage: dict[str, dict]) -> None:
     """Serve each meter its own HOURLY/DAILY readings (MONTHLY unchanged)."""
 
-    def _dispatch(serial: str, interval: str, *_args: object, **_kwargs: object):
+    def _dispatch(
+        serial: str, interval: str, *_args: object, **_kwargs: object
+    ) -> dict:
         if interval == "MONTHLY":
             return {"data": BILLING_CYCLES_PAYLOAD, "missing": []}
         return {"data": usage.get(serial, {}), "missing": []}
@@ -140,7 +138,7 @@ async def test_update(
     stats_store: StatsStore,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """Coordinator inserts consumption + temperature stats, then refreshes incrementally."""
+    """Coordinator inserts consumption + temperature stats, then refreshes again."""
     mock_config_entry.add_to_hass(hass)
     coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
     consumption_id = "duke_energy:electric_123_energy_consumption"
@@ -218,7 +216,7 @@ def _fail_optional_request(mock_api: AsyncMock, request: str, error: Exception) 
         return
     dispatch = mock_api.get_energy_usage.side_effect
 
-    def _dispatch(serial: str, interval: str, *args: object, **kwargs: object):
+    def _dispatch(serial: str, interval: str, *args: object, **kwargs: object) -> dict:
         if interval == "MONTHLY":
             raise error
         return dispatch(serial, interval, *args, **kwargs)
@@ -423,7 +421,8 @@ async def test_consumption_resumes_sum_and_rewrites_lookback(
     stats_store: StatsStore,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """An incremental poll continues the stored sum and rewrites corrected reads.
+    """
+    An incremental poll continues the stored sum and rewrites corrected reads.
 
     The oldest returned read is the baseline: its stored row (and sum) is kept,
     and every later read is rewritten on top of it, so a corrected value in the
@@ -470,7 +469,8 @@ async def test_consumption_resumes_from_last_row_when_history_rolled_off(
     stats_store: StatsStore,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """With no stored row overlapping Duke's reads, the sum resumes from the last row.
+    """
+    With no stored row overlapping Duke's reads, the sum resumes from the last row.
 
     The period query starts at the oldest returned read, so it is empty when
     every stored row is older; the sum must not restart at zero.
@@ -507,7 +507,8 @@ async def test_consumption_no_recent_usage_skips_only_that_meter(
     stats_store: StatsStore,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """A meter with history but no new reads is skipped; later meters still update.
+    """
+    A meter with history but no new reads is skipped; later meters still update.
 
     The skip also covers its account's temperature, and the poll is not counted
     as up to date, so it retries at the next slot.
@@ -693,7 +694,7 @@ async def test_temperature_daily_rows_at_noon(
     stats_store: StatsStore,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """Hourly temperatures become one daily row at noon ET; missing reads are skipped."""
+    """Hourly temperatures become one daily row at noon ET; missing reads skipped."""
     freezer.move_to(datetime(2026, 6, 15, 6, tzinfo=_ET))
     mock_config_entry.add_to_hass(hass)
     _usage_by_serial(
@@ -870,7 +871,7 @@ async def test_account_costs_from_first_summary_that_arrives(
     mock_api: AsyncMock,
     stats_store: StatsStore,
 ) -> None:
-    """A failed summary for an account's first meter takes bill amounts from the next."""
+    """If an account's first meter has no summary, bill amounts come from the next."""
     mock_config_entry.add_to_hass(hass)
     mock_api.get_meters.return_value = {
         "123": _meter("123", "ELECTRIC", "acct-1", "src-1"),
@@ -901,7 +902,9 @@ def _fail_second_history_request(mock_api: AsyncMock, error: Exception) -> list:
     calls: list = []
     reading = datetime(2026, 6, 14, 1, tzinfo=_ET)
 
-    def _dispatch(_serial: str, interval: str, *_args: object, **_kwargs: object):
+    def _dispatch(
+        _serial: str, interval: str, *_args: object, **_kwargs: object
+    ) -> dict:
         if interval == "MONTHLY":
             return {"data": BILLING_CYCLES_PAYLOAD, "missing": []}
         calls.append(interval)
@@ -974,7 +977,8 @@ async def test_history_outage_fails_poll_without_partial_import(
     error: Exception,
     cause: str,
 ) -> None:
-    """An outage mid-backfill fails the poll and writes nothing for the meter.
+    """
+    An outage mid-backfill fails the poll and writes nothing for the meter.
 
     Recording the windows fetched so far would look like a complete import,
     and the next poll would only fetch forward from it.
@@ -1082,8 +1086,10 @@ async def test_refresh_in_flight_at_shutdown_does_not_reschedule(
     mock_config_entry.add_to_hass(hass)
     meters = mock_api_with_meters.get_meters.return_value
     gate = asyncio.Event()
+    started = asyncio.Event()
 
     async def _slow_meters() -> dict:
+        started.set()
         await gate.wait()
         return meters
 
@@ -1092,8 +1098,8 @@ async def test_refresh_in_flight_at_shutdown_does_not_reschedule(
 
     refresh = hass.async_create_task(coordinator.async_refresh())
     async with asyncio.timeout(1):
-        while coordinator.status != STATUS_FETCHING:
-            await asyncio.sleep(0)
+        await started.wait()
+    assert coordinator.status == STATUS_FETCHING
     await coordinator.async_shutdown()
     gate.set()
     await refresh
@@ -1268,7 +1274,8 @@ async def test_cost_unpriced_interval_omitted(
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
 ) -> None:
-    """An interval before the sensor's first known price gets no cost (head skip).
+    """
+    An interval before the sensor's first known price gets no cost (head skip).
 
     Prices never reach backward-in-time: carry-forward only heals gaps *after*
     a known price, so an interval preceding all price history is omitted.
@@ -1295,7 +1302,8 @@ async def test_cost_gap_carried_forward(
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
 ) -> None:
-    """An interval with no price of its own uses the most recent prior price.
+    """
+    An interval with no price of its own uses the most recent prior price.
 
     Covers the price sensor going quiet (e.g. HA downtime) while Duke kept
     metering: rates change irregularly, so the last known price still applies.
@@ -1400,7 +1408,7 @@ async def test_cost_gas_daily(
     assert coordinator.last_update_success is True
     _, statistics = _call_for(stats_store, "duke_energy:gas_456_energy_cost")
     assert len(statistics) == 1
-    # Cost is registered at noon (matching daily consumption), 2.5 CCF × $0.50.
+    # Cost is registered at noon (matching daily consumption), 2.5 CCF x $0.50.
     assert statistics[0]["start"] == reading + timedelta(hours=12)
     assert statistics[0]["state"] == pytest.approx(1.25)
     assert statistics[0]["sum"] == pytest.approx(1.25)
@@ -1457,7 +1465,8 @@ async def test_cost_backfill_mid_gap_uses_previous_price(
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
 ) -> None:
-    """A gap inside the price history carries the previous price forward.
+    """
+    A gap inside the price history carries the previous price forward.
 
     Guards against pricing a gap at the *earliest* price: after a rate change
     (0.10 -> 0.30), an unpriced hour must cost 0.30 (most recent prior), while
@@ -1620,7 +1629,8 @@ async def test_cost_catches_up_beyond_fetch_window(
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
 ) -> None:
-    """After an outage, usage past Duke's 30-day fetch window is still priced.
+    """
+    After an outage, usage past Duke's 30-day fetch window is still priced.
 
     Without a re-enable from the options flow, a gap after the last cost row
     is caught up in full, not cut back to the current bill cycle.
@@ -1697,7 +1707,7 @@ async def test_cost_rebuild_without_price_raises(
     await coordinator.async_refresh()
     await hass.async_block_till_done()
 
-    with pytest.raises(ValueError, match="sensor.price"):
+    with pytest.raises(ValueError, match=r"sensor\.price"):
         await coordinator.async_rebuild_costs()
 
 
@@ -1755,7 +1765,7 @@ def _set_cycle_start(api: AsyncMock, cycle_start: date) -> None:
     ]
     default = api.get_energy_usage.side_effect
 
-    def _dispatch(serial: str, interval: str, *args: object, **kwargs: object):
+    def _dispatch(serial: str, interval: str, *args: object, **kwargs: object) -> dict:
         if interval == "MONTHLY":
             return {"data": cycles, "missing": []}
         return default(serial, interval, *args, **kwargs)

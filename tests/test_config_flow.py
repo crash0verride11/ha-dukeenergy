@@ -7,16 +7,15 @@ import base64
 import json
 import time
 from contextlib import contextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from yarl import URL
-
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+from yarl import URL
 
 # Importing the flow handler registers it in config_entries.HANDLERS["duke_energy"].
 from custom_components.duke_energy.config_flow import (
@@ -28,7 +27,13 @@ from custom_components.duke_energy.const import (
     MOBILE_REDIRECT_URI,
 )
 from custom_components.duke_energy.coordinator import MeterInfo
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from .conftest import run_inline
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from homeassistant.core import HomeAssistant
 
 
 def _make_id_token(claims: dict[str, Any] | None = None) -> str:
@@ -86,7 +91,8 @@ def _callback_url(authorize_url: str, **query: str) -> str:
 def _make_flow(
     hass: HomeAssistant, source: str = config_entries.SOURCE_USER
 ) -> DukeEnergyOAuth2FlowHandler:
-    """Instantiate a flow handler with hass, handler, and context pre-filled.
+    """
+    Instantiate a flow handler with hass, handler, and context pre-filled.
 
     The flow manager normally sets ``flow.handler = domain`` when creating a
     flow via ``async_init``.  We set it manually here so that helper methods
@@ -148,7 +154,7 @@ async def test_oauth_create_entry(
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
 ) -> None:
-    """async_oauth_create_entry extracts user_id/email from id_token and creates entry."""
+    """async_oauth_create_entry takes user_id/email from the id_token and creates it."""
     flow = _make_flow(hass)
     result = await flow.async_oauth_create_entry(_make_oauth_data())
 
@@ -313,7 +319,7 @@ async def test_reauth_success(
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
 ) -> None:
-    """Reauth with matching account updates the entry and aborts with reauth_successful."""
+    """Reauth with the matching account updates the entry: reauth_successful."""
     existing = MockConfigEntry(
         domain=DOMAIN,
         unique_id="test-user-id",
@@ -534,14 +540,10 @@ async def test_reauth_manual_paste(
 
 
 @contextmanager
-def _patch_price_validation(*, has_lts: bool):
+def _patch_price_validation(*, has_lts: bool) -> Iterator[None]:
     """Patch the options flow's LTS lookup used by _entity_usable_for_price."""
     recorder = Mock()
-
-    async def _passthrough(func, *args, **kwargs):
-        return func(*args, **kwargs)
-
-    recorder.async_add_executor_job = AsyncMock(side_effect=_passthrough)
+    recorder.async_add_executor_job = AsyncMock(side_effect=run_inline)
     with (
         patch(
             "custom_components.duke_energy.config_flow.get_instance",
@@ -609,7 +611,8 @@ async def _save(hass: HomeAssistant, flow_id: str, *, backfill: bool = False) ->
 
 
 async def _finish_progress(hass: HomeAssistant, result: dict) -> dict:
-    """Let a rebuild's progress step finish and return the flow's next result.
+    """
+    Let a rebuild's progress step finish and return the flow's next result.
 
     The mocked rebuild completes before the progress step is shown, which also
     guards against a done task restarting the rebuild in a loop.

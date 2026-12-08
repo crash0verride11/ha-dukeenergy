@@ -87,7 +87,7 @@ Copy or symlink `custom_components/duke_energy/` into your HA config's `custom_c
 ### Linting
 
 ```bash
-uvx ruff check custom_components/
+uvx ruff check custom_components/ tests/
 uvx ruff format custom_components/ tests/
 ```
 

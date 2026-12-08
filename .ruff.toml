@@ -16,6 +16,18 @@ ignore = [
     "CPY001", # no per-file copyright headers
 ]
 
+[lint.per-file-ignores]
+"tests/**" = [
+    "S101", # assert is how pytest checks
+    "ARG001", # fixtures requested only for their side effects
+    "PLR0913", # tests take many fixtures
+    "PLR0917", # tests take many fixtures
+    "SLF001", # tests inspect the coordinator's private state
+    "PLR2004", # expected values are literal in assertions
+    "FBT001", # parametrized flags and mirrored positional APIs
+    "S105", # fake tokens and redaction markers
+]
+
 [lint.flake8-pytest-style]
 fixture-parentheses = false
 
