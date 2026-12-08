@@ -8,10 +8,14 @@ from typing import TYPE_CHECKING
 from unittest.mock import DEFAULT, AsyncMock, Mock
 
 from aiohttp import ClientError
-from homeassistant.const import STATE_UNKNOWN, UnitOfEnergy, UnitOfVolume
+from homeassistant.const import (
+    STATE_UNKNOWN,
+    EntityCategory,
+    UnitOfEnergy,
+    UnitOfVolume,
+)
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.entity import EntityCategory
 from homeassistant.util import dt as dt_util
 
 from custom_components.duke_energy.const import DOMAIN
