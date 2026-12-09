@@ -24,7 +24,7 @@ The HA-specific bridge is `api.py:DukeEnergyAuth`, which subclasses `AbstractDuk
 
 Because the redirect goes to the mobile app's callback URL, HA can't receive it directly. `config_flow.py` opens with a menu (`pick_method`):
 - **Browser extension** (`auth`): the Chrome extension (source in `../aiodukeenergy/chrome-extension/`) catches the callback and hands it back to HA automatically.
-- **Manual paste** (`auth_manual`): the user opens the authorize URL, signs in, and pastes the resulting callback URL. `_parse_callback_url` checks it for an authorization error, a missing code, and a state that doesn't match the one this flow issued.
+- **Manual paste** (`auth_manual`): the user opens the authorize URL, signs in, and pastes the resulting callback URL. `_parse_callback_url` checks it for a rejected sign-in (an authorization error, or a page on Duke's public website, where Duke can also send it), a missing code, and a state that doesn't match the one this flow issued.
 
 Reauth offers the same two paths.
 

@@ -55,6 +55,11 @@ ERROR_AUTHORIZE_REJECTED = "authorize_rejected"
 ERROR_INVALID_CALLBACK_URL = "invalid_callback_url"
 ERROR_STATE_MISMATCH = "state_mismatch"
 
+# Duke's public website. A pasted address on one of these hosts means Duke
+# sent the browser back to the site instead of to the callback, which is how
+# a sign-in without an iPhone User-Agent can end, like an `error` callback.
+PUBLIC_SITE_HOSTS = frozenset({"duke-energy.com", "www.duke-energy.com"})
+
 STEP_AUTH_MANUAL_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_CALLBACK_URL): TextSelector(
@@ -194,17 +199,22 @@ class DukeEnergyOAuth2FlowHandler(
         flow: the authorization code plus the decoded state.
 
         Raises:
-            InvalidCallbackURLError: If the URL is unusable, carries an
-                authorization error, lacks a code, or does not match the state
+            InvalidCallbackURLError: If the URL is unusable, is a page on
+                Duke's public website or carries an authorization error (both
+                a rejected sign-in), lacks a code, or does not match the state
                 issued for this flow.
 
         """
         try:
-            query = URL(raw_url.strip()).query
+            url = URL(raw_url.strip())
         except ValueError as err:
             raise InvalidCallbackURLError(ERROR_INVALID_CALLBACK_URL) from err
 
-        if "error" in query:
+        # Duke either bounced the browser to its website or returned an error:
+        # both mean the sign-in was rejected, not that the wrong address was
+        # pasted.
+        query = url.query
+        if url.host in PUBLIC_SITE_HOSTS or "error" in query:
             raise InvalidCallbackURLError(ERROR_AUTHORIZE_REJECTED)
 
         if not (code := query.get("code")):

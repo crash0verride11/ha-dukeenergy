@@ -20,7 +20,7 @@
       "default": "Successfully authenticated with Duke Energy. Up to three years of usage history is now downloading in the background. **Check its status on the account device page.**\n&nbsp;"
     },
     "error": {
-      "authorize_rejected": "Duke Energy rejected the sign-in before issuing a code, meaning the login page still saw a desktop browser. Set the iPhone User-Agent from step 2, then try the sign-in link again.",
+      "authorize_rejected": "Duke Energy didn't receive an iPhone User-Agent, so the sign-in didn't complete. Check the sign-in tab is using an iPhone User-Agent (step 2), reload, and sign in again.",
       "invalid_callback_url": "That address is not an expected callback URL. Copy the entire address from the address bar after signing in.",
       "state_mismatch": "That address belongs to a different sign-in attempt. Open the sign-in link above again and paste the new address."
     },

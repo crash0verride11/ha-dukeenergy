@@ -492,6 +492,27 @@ async def test_manual_paste_rejects_missing_code(
     assert result["errors"] == {"base": "invalid_callback_url"}
 
 
+@pytest.mark.parametrize(
+    "url", ["https://www.duke-energy.com/home", "https://duke-energy.com/home"]
+)
+async def test_manual_paste_rejects_public_site(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+    mock_setup_entry: AsyncMock,
+    url: str,
+) -> None:
+    """Landing on Duke's public website is a rejected sign-in, not a bad paste."""
+    result = await _start_manual(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"callback_url": url}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "authorize_rejected"}
+
+
 async def test_reauth_manual_paste(
     recorder_mock: object,
     enable_custom_integrations: object,

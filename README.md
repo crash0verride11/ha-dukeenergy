@@ -85,6 +85,7 @@ Keep the setup form open until you submit the URL. Treat that URL as a sign-in c
 | What you see | Cause | What to do |
 | --- | --- | --- |
 | `access_denied` / "An error has occurred" instead of a code | Duke's login still saw a desktop browser | Apply the mobile User-Agent, then start a fresh sign-in |
+| Duke Energy's home page instead of a code | Duke's login still saw a desktop browser | Apply the mobile User-Agent, then start a fresh sign-in |
 | "Not Found" page with `code` and `state` in the address | This is the expected landing page | Copy the whole address into **Callback URL** |
 | No `code` in the address | Sign-in did not complete | Reopen the current setup form's sign-in link with the mobile User-Agent applied |
 | "That URL belongs to a different sign-in attempt" | The pasted URL came from a previous sign-in attempt | Open the sign-in link from the current form again and paste the new address |
@@ -115,6 +116,10 @@ The integration downloads three years of data from Duke and Home Assistant needs
 ### I don't see any usage or cost entities?
 
 Only external statistics are created with a name such as `duke_energy:gas_333333_energy_consumption`. Since we only know historical data, we are not able to set a known current state. While it is possible to create entities with permanent `unknown` states this does not allow cost calculation (which is calculated from a current state) nor are they usable by additional dashboard card types.
+
+### A meter was replaced. How do I remove its old device?
+
+Once Duke stops reporting a meter (or an account), its device can be deleted from its device page. Its statistics are kept, so past usage stays in the energy dashboard. Devices Duke still reports can't be deleted.
 
 ### When is new data retrieved?
 
