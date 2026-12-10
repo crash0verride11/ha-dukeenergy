@@ -32,30 +32,46 @@ Duke Energy was a Home Assistant core integration maintained by @hunterjm until 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=crash0verride11&repository=ha-dukeenergy&category=integration)
 <!-- ha-marketplace:exclude-end -->
 
-### OAuth Assist for HA (Chrome and Firefox extensions)
+### OAuth Assist for HA Browser Extensions
 
-This new extension is effectively the same as the original, but generic, designed for use across multiple authentication platforms. Future extension development will be focused on this one moving forward.
+This extension is effectively the same as the original Duke Energy extension, but generic, designed for use across multiple authentication platforms. It's published in the Chrome Web Store and Firefox Add-Ons; the Safari version you build yourself. Future extension development will be focused here.
+
+#### Chrome and Firefox
 
 1. Install the extension
   - Chrome / Edge / other Chromium browsers:
     - Install [OAuth Assist for HA](https://chromewebstore.google.com/detail/oauth-assist-for-ha/mdoleppdlojmeeogmmocmjnkemecaofh) from the Chrome Web Store
   - Firefox:
-    - Install [OAuth Assist for HA](https://addons.mozilla.org/en-US/firefox/addon/oauth-assist-for-ha/) from Firefox Add-ons
+    - Install [OAuth Assist for HA](https://addons.mozilla.org/en-US/firefox/addon/oauth-assist-for-ha/) from Firefox Add-Ons
 2. In a new tab, click the extension's icon to open its popup
 3. Select `Manage providers...`
 4. Download and import the [duke_ha-oauth-assist.json](https://github.com/crash0verride11/ha-dukeenergy/releases/latest/download/duke_ha-oauth-assist.json) provider profile
 5. Enable the Duke provider profile
 6. Start the authentication process in Home Assistant
 
-### Legacy Extensions
+#### Safari Desktop
 
-#### Chrome Extension
+A Safari version of OAuth Assist for HA is now available, but there are no plans to publish it to the App Store.
+
+> [!NOTE]
+> Requires Xcode 27 or later and a free Apple developer account. 
+
+1. Download the [latest oauth-assist-for-ha-safari.zip](https://github.com/crash0verride11/ha-oauth-assist/releases/latest/download/oauth-assist-for-ha-safari.zip)
+   from the latest release and unzip it, or clone [the ha-oauth-assist repository](https://github.com/crash0verride11/ha-oauth-assist).
+2. Download the [duke_ha-oauth-assist.json](https://github.com/crash0verride11/ha-dukeenergy/releases/latest/download/duke_ha-oauth-assist.json) provider profile.
+3. Copy the provider profile (.json) into the `extension/profiles/` folder. The Duke profile only works if it's in this folder when you build. See [why](https://github.com/crash0verride11/ha-oauth-assist#why-safari-needs-the-app).
+4. Open the OAuth Assist for HA Xcode project file in `safari/`.
+5. Go to project settings and set your free developer account as the 'Team' for both targets (`OAuth Assist for HA (macOS)` and `OAuth Assist for HA Extension (macOS)`) and change the `Bundle Identifier` below it to something unique to you. Also ensure `Signing Certificate` is set to `Development`.
+6. Quit Safari if open and build the `OAuth Assist for HA (macOS)` scheme.
+7. Open Safari and enable the extension in Safari → Settings → Extensions.
+8. Run the app again from Xcode. The app window should indicate the extension is 'On'.
+9. In a new tab, click the extension's icon to open its popup.
+10. Select `Manage providers...` and ensure the Duke provider profile is enabled.
+11. Start the authentication process in Home Assistant and choose **Browser extension (OAuth Assist for HA)**.
+12. **First sign-in:** Safari only applies User-Agent changes when Content Blockers are on for the site. With the Duke sign-in page open, turn Content Blockers on for it from the address bar, or in Safari → Settings → Websites → Content Blockers. You will likely need to click the `Open Website` button in Home Assistant again or restart the first sign-in.
+
+### Legacy Chrome Extension
 The previous Duke Energy-specific extension will continue to work for the time being and is available for [download here](https://github.com/crash0verride11/aiodukeenergy/releases/download/latest/chrome-extension.zip), however I will no longer be maintaining it.
-
-#### Safari Extension
->I intend to eventually publish a Safari version of OAuth Assist for HA to replace this integration-specific extension. 
-
-The current integration specific extension needs updating to work with Duke and I don't intend to maintain it. The last version can be found on the [safari-extension](https://github.com/crash0verride11/aiodukeenergy/tree/safari-extension) branch of aiodukeenergy-co.
 
 ### Manual Authentication
 > On non-iOS devices, manually configuring the browser's user agent is required.
