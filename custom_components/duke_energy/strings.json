@@ -60,7 +60,7 @@
     "step": {
       "init": {
         "title": "Options",
-        "description": "Choose when Duke Energy is checked for new usage, and how each meter's cost is recorded.\n\n**All scheduled poll times are offset by up to 1 hour earlier or later** so not all users poll at once.",
+        "description": "Choose when Duke Energy is checked for new usage, and how each meter's cost is recorded.\n\n**All scheduled poll times are offset by up to 1 hour earlier or later** to prevent users from polling at once.",
         "sections": {
           "poll_schedule": {
             "name": "Poll schedule",
