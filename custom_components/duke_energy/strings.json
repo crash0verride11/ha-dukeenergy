@@ -60,12 +60,24 @@
     "step": {
       "init": {
         "title": "Options",
-        "description": "Pick a meter to set its cost source, or Poll schedule to choose when Duke Energy is checked for new usage. Choose Save and apply to finish.",
-        "data": {
-          "meter": "Meter"
-        },
-        "data_description": {
-          "meter": "Choose a meter or the poll schedule to configure, or Save and apply to finish."
+        "description": "Choose when Duke Energy is checked for new usage, and how each meter's cost is recorded.\n\n**All scheduled poll times are offset by up to 1 hour earlier or later** so not all users poll at once.",
+        "sections": {
+          "poll_schedule": {
+            "name": "Poll schedule",
+            "description": "Choose three times (ET) to check yesterday's usage, at least 2 hours apart. Once yesterday's usage arrives, the rest of that day's checks are skipped. The Next scheduled update sensor shows the next check.",
+            "data": {
+              "first_poll": "First check base",
+              "second_poll": "Second check base",
+              "third_poll": "Third check base"
+            }
+          },
+          "cost_tracking": {
+            "name": "Cost tracking",
+            "description": "Pick a meter to set its cost source, or Save and apply to finish.",
+            "data": {
+              "meter": "Meter"
+            }
+          }
         }
       },
       "meter": {
@@ -79,15 +91,6 @@
         "data_description": {
           "entity_id": "Pick a sensor, number, or input_number holding the rate in {unit}.",
           "price": "Used when the cost source is Static. Enter the rate in {unit}."
-        }
-      },
-      "poll_schedule": {
-        "title": "Poll base schedule",
-        "description": "Choose three times (ET) to check yesterday's usage, at least 2 hours apart. Once yesterday's usage arrives, the rest of that day's checks are skipped. Data is often ready by 8 AM.\n\n**These three times are offset by up to 1 hour earlier or later** so not all users poll at once. New times apply right away. If they have all passed for today, the next check is tomorrow. The **Next scheduled update** sensor shows the next check.",
-        "data": {
-          "first_poll": "First check base",
-          "second_poll": "Second check base",
-          "third_poll": "Third check base"
         }
       },
       "save": {

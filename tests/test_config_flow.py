@@ -11,9 +11,11 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+import voluptuous_serialize
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import config_validation as cv
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from yarl import URL
 
@@ -23,6 +25,7 @@ from custom_components.duke_energy.config_flow import (
     mask_email,
 )
 from custom_components.duke_energy.const import (
+    DEFAULT_POLL_TIMES,
     DOMAIN,
     MOBILE_REDIRECT_URI,
 )
@@ -31,7 +34,7 @@ from custom_components.duke_energy.coordinator import MeterInfo
 from .conftest import run_inline
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
 
     from homeassistant.core import HomeAssistant
 
@@ -612,9 +615,22 @@ def _mock_unloaded(hass: HomeAssistant, entry: MockConfigEntry) -> None:
 _ELECTRIC_METER = {"123": MeterInfo("ELECTRIC", "src-1")}
 
 
-async def _menu_select(hass: HomeAssistant, flow_id: str, value: str) -> dict:
-    """Pick an option from the meter menu (init step)."""
-    return await hass.config_entries.options.async_configure(flow_id, {"meter": value})
+async def _menu_select(
+    hass: HomeAssistant,
+    flow_id: str,
+    value: str,
+    *,
+    poll_times: Sequence[str] = DEFAULT_POLL_TIMES,
+) -> dict:
+    """Submit the first form: the poll times and a meter (or Save)."""
+    fields = ("first_poll", "second_poll", "third_poll")
+    return await hass.config_entries.options.async_configure(
+        flow_id,
+        {
+            "poll_schedule": dict(zip(fields, poll_times, strict=True)),
+            "cost_tracking": {"meter": value},
+        },
+    )
 
 
 async def _configure_meter(hass: HomeAssistant, flow_id: str, user_input: dict) -> dict:
@@ -622,9 +638,15 @@ async def _configure_meter(hass: HomeAssistant, flow_id: str, user_input: dict) 
     return await hass.config_entries.options.async_configure(flow_id, user_input)
 
 
-async def _save(hass: HomeAssistant, flow_id: str, *, backfill: bool = False) -> dict:
-    """Pick Save from the menu and submit the save sub-step."""
-    result = await _menu_select(hass, flow_id, "save")
+async def _save(
+    hass: HomeAssistant,
+    flow_id: str,
+    *,
+    backfill: bool = False,
+    poll_times: Sequence[str] = DEFAULT_POLL_TIMES,
+) -> dict:
+    """Pick Save on the first form and submit the save sub-step."""
+    result = await _menu_select(hass, flow_id, "save", poll_times=poll_times)
     assert result["step_id"] == "save"
     return await hass.config_entries.options.async_configure(
         result["flow_id"], {"backfill_cost": backfill}
@@ -1001,14 +1023,13 @@ async def test_options_flow_aborts_without_meters(
     assert result["reason"] == "no_meters"
 
 
-async def _set_poll_schedule(hass: HomeAssistant, flow_id: str, times: list) -> dict:
-    """Open the poll schedule from the menu and submit three times."""
-    result = await _menu_select(hass, flow_id, "poll_schedule")
-    assert result["step_id"] == "poll_schedule"
-    return await hass.config_entries.options.async_configure(
-        flow_id,
-        dict(zip(("first_poll", "second_poll", "third_poll"), times, strict=True)),
+def _shown_poll_times(result: dict) -> list[str]:
+    """Return the times the first form's poll schedule dropdowns show."""
+    fields = voluptuous_serialize.convert(
+        result["data_schema"], custom_serializer=cv.custom_serializer
     )
+    poll_schedule = next(field for field in fields if field["name"] == "poll_schedule")
+    return [field["default"] for field in poll_schedule["schema"]]
 
 
 async def test_options_flow_saves_poll_times(
@@ -1020,15 +1041,33 @@ async def test_options_flow_saves_poll_times(
     entry = _entry_with_meters(hass, _ELECTRIC_METER)
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await _set_poll_schedule(
-        hass, result["flow_id"], ["20:00", "06:00", "13:00"]
+    assert _shown_poll_times(result) == ["09:00", "14:00", "19:00"]
+    result = await _save(
+        hass, result["flow_id"], poll_times=["20:00", "06:00", "13:00"]
     )
-    assert result["step_id"] == "init"
-    result = await _save(hass, result["flow_id"])
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options["poll_times"] == ["06:00", "13:00", "20:00"]
     entry.runtime_data.async_reschedule.assert_called_once()
+
+
+async def test_options_flow_poll_times_kept_across_meter_edit(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """Times submitted with a meter pick are shown again on return."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _menu_select(
+        hass, result["flow_id"], "123", poll_times=["20:00", "06:00", "13:00"]
+    )
+    assert result["step_id"] == "meter"
+    result = await _configure_meter(hass, result["flow_id"], {"mode": "off"})
+
+    assert result["step_id"] == "init"
+    assert _shown_poll_times(result) == ["06:00", "13:00", "20:00"]
 
 
 @pytest.mark.parametrize(
@@ -1042,14 +1081,16 @@ async def test_options_flow_rejects_close_poll_times(
     hass: HomeAssistant,
     times: list[str],
 ) -> None:
-    """Poll times under 2 hours apart are refused on the poll schedule form."""
+    """Poll times under 2 hours apart are refused on the first form."""
     entry = _entry_with_meters(hass, _ELECTRIC_METER)
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await _set_poll_schedule(hass, result["flow_id"], times)
+    result = await _menu_select(hass, result["flow_id"], "123", poll_times=times)
 
-    assert result["step_id"] == "poll_schedule"
+    assert result["step_id"] == "init"
     assert result["errors"] == {"base": "poll_times_too_close"}
+    # The form keeps the rejected picks so they can be corrected.
+    assert _shown_poll_times(result) == times
 
 
 async def test_options_flow_default_poll_times_not_stored(
@@ -1064,10 +1105,8 @@ async def test_options_flow_default_poll_times_not_stored(
     )
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await _set_poll_schedule(
-        hass, result["flow_id"], ["09:00", "14:00", "19:00"]
-    )
-    result = await _save(hass, result["flow_id"])
+    assert _shown_poll_times(result) == ["06:00", "12:00", "18:00"]
+    result = await _save(hass, result["flow_id"], poll_times=DEFAULT_POLL_TIMES)
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert "poll_times" not in entry.options

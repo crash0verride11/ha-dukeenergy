@@ -19,6 +19,7 @@ from homeassistant.config_entries import (
     OptionsFlow,
 )
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers.selector import (
     BooleanSelector,
@@ -307,12 +308,13 @@ def _price_unit(service_type: str) -> str:
     return f"$/{SERVICE_TYPES[service_type].unit}"
 
 
-# Menu sentinels that open the poll schedule or finish the flow instead of
-# routing to a meter.
+# Sections of the options form, and the meter list's sentinel that finishes
+# the flow instead of routing to a meter.
 _POLL_SCHEDULE = "poll_schedule"
+_COST_TRACKING = "cost_tracking"
 _SAVE = "save"
 
-# Fields of the poll schedule step, one per daily slot.
+# Fields of the poll schedule section, one per daily slot.
 _POLL_TIME_FIELDS = ("first_poll", "second_poll", "third_poll")
 
 
@@ -325,13 +327,13 @@ class DukeEnergyOptionsFlow(OptionsFlow):
     """
     Handle per-meter cost tracking and poll schedule options.
 
-    A menu lists each supported meter; picking one opens a sub-step where its
-    cost source is set to ``sensor`` (price from a sensor's statistics/state),
-    ``static`` (a fixed rate), or ``off`` (no cost tracking). The menu's poll
-    schedule row sets the three daily poll times. Choosing "Save" writes the
-    per-meter configuration to ``cost_meters`` and the poll times to
-    ``poll_times`` and, if requested, rebuilds historical cost from the stored
-    consumption.
+    The first form has two sections. Poll schedule holds the three daily poll
+    times. Cost tracking lists each supported meter; picking one opens a
+    sub-step where its cost source is set to ``sensor`` (price from a sensor's
+    statistics/state), ``static`` (a fixed rate), or ``off`` (no cost
+    tracking). Choosing "Save" writes the per-meter configuration to
+    ``cost_meters`` and the poll times to ``poll_times`` and, if requested,
+    rebuilds historical cost from the stored consumption.
     """
 
     config_entry: DukeEnergyConfigEntry
@@ -359,7 +361,7 @@ class DukeEnergyOptionsFlow(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Show the meter menu and route to the chosen meter or to Save."""
+        """Show the poll times and meter list; route to a meter or to Save."""
         if not hasattr(self, "_meters"):
             # Setup registers the meters before the entry loads, so this needs
             # no Duke request. meter_info holds supported meters only.
@@ -381,36 +383,66 @@ class DukeEnergyOptionsFlow(OptionsFlow):
             }
             self._poll_times = poll_times_option(self.config_entry.options)
 
+        errors: dict[str, str] = {}
+        poll_times: list[str] | tuple[str, ...] = self._poll_times
+        choice = _SAVE
         if user_input is not None:
-            choice = user_input["meter"]
-            if choice == _SAVE:
-                return await self.async_step_save()
-            if choice == _POLL_SCHEDULE:
-                return await self.async_step_poll_schedule()
-            self._current_serial = choice
-            return await self.async_step_meter()
+            poll_times = [
+                user_input[_POLL_SCHEDULE][field] for field in _POLL_TIME_FIELDS
+            ]
+            choice = user_input[_COST_TRACKING]["meter"]
+            try:
+                parse_poll_times(poll_times)
+            except ValueError:
+                errors["base"] = "poll_times_too_close"
+            else:
+                self._poll_times = tuple(sorted(poll_times))
+                if choice == _SAVE:
+                    return await self.async_step_save()
+                self._current_serial = choice
+                return await self.async_step_meter()
 
-        options = [
+        poll_choices = SelectSelector(
+            SelectSelectorConfig(
+                options=list(POLL_TIME_CHOICES), mode=SelectSelectorMode.DROPDOWN
+            )
+        )
+        meter_options = [
             SelectOptionDict(
                 value=serial, label=self._meter_menu_label(serial, service_type)
             )
             for serial, service_type in self._meters.items()
         ]
-        options.append(
-            SelectOptionDict(
-                value=_POLL_SCHEDULE,
-                label=f"Poll schedule: {', '.join(self._poll_times)} ET",
-            )
-        )
-        options.append(SelectOptionDict(value=_SAVE, label="Save and apply"))
+        meter_options.append(SelectOptionDict(value=_SAVE, label="Save and apply"))
         schema = vol.Schema(
             {
-                vol.Required("meter", default=_SAVE): SelectSelector(
-                    SelectSelectorConfig(options=options, mode=SelectSelectorMode.LIST)
-                )
+                vol.Required(_POLL_SCHEDULE): section(
+                    vol.Schema(
+                        {
+                            vol.Required(field, default=default): poll_choices
+                            for field, default in zip(
+                                _POLL_TIME_FIELDS, poll_times, strict=True
+                            )
+                        }
+                    ),
+                    {"collapsed": False},
+                ),
+                vol.Required(_COST_TRACKING): section(
+                    vol.Schema(
+                        {
+                            vol.Required("meter", default=choice): SelectSelector(
+                                SelectSelectorConfig(
+                                    options=meter_options,
+                                    mode=SelectSelectorMode.LIST,
+                                )
+                            )
+                        }
+                    ),
+                    {"collapsed": False},
+                ),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
 
     def _meter_menu_label(self, serial: str, service_type: str) -> str:
         """Return a menu label summarizing a meter's current cost source."""
@@ -502,41 +534,6 @@ class DukeEnergyOptionsFlow(OptionsFlow):
                 "meter": f"{service_type.capitalize()} meter {serial}",
                 "unit": _price_unit(service_type),
             },
-        )
-
-    async def async_step_poll_schedule(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Set the three daily poll times."""
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            chosen = [user_input[field] for field in _POLL_TIME_FIELDS]
-            try:
-                parse_poll_times(chosen)
-            except ValueError:
-                errors["base"] = "poll_times_too_close"
-            else:
-                self._poll_times = tuple(sorted(chosen))
-                return await self.async_step_init()
-
-        defaults = (
-            [user_input[field] for field in _POLL_TIME_FIELDS]
-            if user_input is not None
-            else self._poll_times
-        )
-        choices = SelectSelector(
-            SelectSelectorConfig(
-                options=list(POLL_TIME_CHOICES), mode=SelectSelectorMode.DROPDOWN
-            )
-        )
-        schema = vol.Schema(
-            {
-                vol.Required(field, default=default): choices
-                for field, default in zip(_POLL_TIME_FIELDS, defaults, strict=True)
-            }
-        )
-        return self.async_show_form(
-            step_id="poll_schedule", data_schema=schema, errors=errors
         )
 
     async def async_step_save(
