@@ -546,8 +546,8 @@ class DukeEnergyOptionsFlow(OptionsFlow):
         if user_input is not None:
             # Save before any rebuild, so the settings it prices with are the
             # ones later polls use, even if the dialog is closed mid-rebuild.
-            # No update listener is registered, so this does not reload; the
-            # coordinator picks the settings up at its next poll.
+            # No update listener is registered, so this does not reload: costs
+            # are applied below and the poll schedule by re-arming the timer.
             self.hass.config_entries.async_update_entry(
                 self.config_entry, options=self._options()
             )

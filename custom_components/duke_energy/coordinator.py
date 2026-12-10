@@ -438,7 +438,10 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
 
         Slots are laid out per ET date, then moved by that date's offset.
         """
-        base_times = parse_poll_times(poll_times_option(self.config_entry.options))
+        base_times = [
+            time.fromisoformat(value)
+            for value in poll_times_option(self.config_entry.options)
+        ]
         day = now.date()
         while True:
             if done_day is None or day > done_day:

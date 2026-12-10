@@ -83,7 +83,7 @@
             },
             "poll_schedule": {
                 "title": "Poll base schedule",
-                "description": "Choose three times (ET) to check yesterday's usage, at least 2 hours apart. Once yesterday's usage arrives, the rest of that day's checks are skipped. Data is often ready by 8 AM.\n\n**These three times are offset by up to 1 hour earlier or later** so not all users poll at once. The **Next scheduled update** sensor shows the next check.",
+                "description": "Choose three times (ET) to check yesterday's usage, at least 2 hours apart. Once yesterday's usage arrives, the rest of that day's checks are skipped. Data is often ready by 8 AM.\n\n**These three times are offset by up to 1 hour earlier or later** so not all users poll at once. New times apply right away. If they have all passed for today, the next check is tomorrow. The **Next scheduled update** sensor shows the next check.",
                 "data": {
                     "first_poll": "First check base",
                     "second_poll": "Second check base",
