@@ -1242,6 +1242,39 @@ async def test_reschedule_moves_the_next_poll(
     assert mock_api_with_meters.get_meters.call_count == 2
 
 
+async def test_reschedule_after_success_skips_the_rest_of_the_day(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """New poll times with slots left today still wait for tomorrow's first."""
+    _fix_offset(monkeypatch, timedelta(0))
+    freezer.move_to(datetime(2026, 6, 15, 10, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    reading = datetime(2026, 6, 14, 1, tzinfo=_ET)
+    _usage_by_serial(
+        mock_api_with_meters, {"123": {reading: {"energy": 1.0, "temperature": 70}}}
+    )
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert coordinator.next_poll_time == datetime(2026, 6, 16, 9, tzinfo=_ET)
+
+    # All three new slots are still ahead today.
+    _set_poll_times(hass, mock_config_entry, ["12:00", "16:00", "20:00"])
+    coordinator.async_reschedule()
+
+    assert coordinator.next_poll_time == datetime(2026, 6, 16, 12, tzinfo=_ET)
+    for hour in (12, 16, 20):
+        freezer.move_to(datetime(2026, 6, 15, hour, 0, 1, tzinfo=_ET))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert mock_api_with_meters.get_meters.call_count == 1
+
+
 async def test_reschedule_waits_for_running_poll(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
