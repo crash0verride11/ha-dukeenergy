@@ -1001,6 +1001,78 @@ async def test_options_flow_aborts_without_meters(
     assert result["reason"] == "no_meters"
 
 
+async def _set_poll_schedule(hass: HomeAssistant, flow_id: str, times: list) -> dict:
+    """Open the poll schedule from the menu and submit three times."""
+    result = await _menu_select(hass, flow_id, "poll_schedule")
+    assert result["step_id"] == "poll_schedule"
+    return await hass.config_entries.options.async_configure(
+        flow_id,
+        dict(zip(("first_poll", "second_poll", "third_poll"), times, strict=True)),
+    )
+
+
+async def test_options_flow_saves_poll_times(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """Poll times are stored sorted and the next poll is re-armed."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _set_poll_schedule(
+        hass, result["flow_id"], ["20:00", "06:00", "13:00"]
+    )
+    assert result["step_id"] == "init"
+    result = await _save(hass, result["flow_id"])
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options["poll_times"] == ["06:00", "13:00", "20:00"]
+    entry.runtime_data.async_reschedule.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "times",
+    [["06:00", "07:00", "12:00"], ["12:00", "06:00", "12:00"]],
+    ids=["too-close", "duplicate"],
+)
+async def test_options_flow_rejects_close_poll_times(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+    times: list[str],
+) -> None:
+    """Poll times under 2 hours apart are refused on the poll schedule form."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _set_poll_schedule(hass, result["flow_id"], times)
+
+    assert result["step_id"] == "poll_schedule"
+    assert result["errors"] == {"base": "poll_times_too_close"}
+
+
+async def test_options_flow_default_poll_times_not_stored(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """Going back to the default schedule drops the stored poll times."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+    hass.config_entries.async_update_entry(
+        entry, options={"poll_times": ["06:00", "12:00", "18:00"]}
+    )
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _set_poll_schedule(
+        hass, result["flow_id"], ["09:00", "14:00", "19:00"]
+    )
+    result = await _save(hass, result["flow_id"])
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert "poll_times" not in entry.options
+
+
 @pytest.mark.parametrize(
     ("service_type", "unit"),
     [("ELECTRIC", "$/kWh"), ("GAS", "$/CCF")],

@@ -59,13 +59,13 @@
     "options": {
         "step": {
             "init": {
-                "title": "Cost tracking",
-                "description": "Configure how energy cost is recorded alongside usage. Pick a meter to set its cost source, then choose Save to apply.",
+                "title": "Options",
+                "description": "Pick a meter to set its cost source, or Poll schedule to choose when Duke Energy is checked for new usage. Choose Save and apply to finish.",
                 "data": {
                     "meter": "Meter"
                 },
                 "data_description": {
-                    "meter": "Choose a meter to configure, or Save and apply to finish."
+                    "meter": "Choose a meter or the poll schedule to configure, or Save and apply to finish."
                 }
             },
             "meter": {
@@ -79,6 +79,15 @@
                 "data_description": {
                     "entity_id": "Pick a sensor, number, or input_number holding the rate in {unit}.",
                     "price": "Used when the cost source is Static. Enter the rate in {unit}."
+                }
+            },
+            "poll_schedule": {
+                "title": "Poll base schedule",
+                "description": "Choose three times (ET) to check yesterday's usage, at least 2 hours apart. Once yesterday's usage arrives, the rest of that day's checks are skipped. Data is often ready by 8 AM.\n\n**These three times are offset by up to 2 hours earlier or later** so not all users poll at once. The **Next scheduled update** sensor shows the next check.",
+                "data": {
+                    "first_poll": "First check base",
+                    "second_poll": "Second check base",
+                    "third_poll": "Third check base"
                 }
             },
             "save": {
@@ -97,11 +106,12 @@
             "price_required": "Enter a static price, or choose a different cost source.",
             "invalid_price": "The static price must be a positive number.",
             "cost_rebuild_failed": "Your cost settings were saved, but historical costs could not be rebuilt. Check that each price entity is available, then try again, or save without backfill.",
-            "cost_rebuild_not_loaded": "Your cost settings were saved, but historical costs could not be rebuilt because Duke Energy was not running (for example, while it reloads). Try again once it has loaded, or save without backfill."
+            "cost_rebuild_not_loaded": "Your cost settings were saved, but historical costs could not be rebuilt because Duke Energy was not running (for example, while it reloads). Try again once it has loaded, or save without backfill.",
+            "poll_times_too_close": "Choose three different times at least 2 hours apart."
         },
         "abort": {
             "no_meters": "No supported electric or gas meters were found for this account.",
-            "not_loaded": "Duke Energy is not running. Cost tracking can be changed once it has loaded."
+            "not_loaded": "Duke Energy is not running. Options can be changed once it has loaded."
         },
         "progress": {
             "rebuild_cost": "Rebuilding historical costs from stored usage. This may take a moment."

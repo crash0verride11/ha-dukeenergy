@@ -2,9 +2,10 @@
 
 import asyncio
 import hashlib
+import itertools
 import logging
 from bisect import bisect_right
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -47,7 +48,9 @@ from homeassistant.helpers.update_coordinator import (
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    DEFAULT_POLL_TIMES,
     DOMAIN,
+    POLL_TIME_CHOICES,
     SERVICE_TYPES,
     STATUS_COMPLETE,
     STATUS_FAILED,
@@ -83,10 +86,10 @@ def _describe_request_error(err: BaseException) -> str:
 
 
 # Duke Energy data is typically available by 8am ET.
-# Check at 9am, 2pm, and 7pm ET, each shifted by a per-user per-day random
-# offset in [-2hr, +2hr] derived from the config entry ID and date.
-# Using the same offset for all three slots keeps the 10-hour spread intact
-# while distributing load across users.
+# Check at three daily slots in ET (9am, 2pm and 7pm unless the options set
+# others), each shifted by a per-user per-day random offset in [-2hr, +2hr]
+# derived from the config entry ID and date. Using the same offset for all
+# three slots keeps their spacing intact while distributing load across users.
 # All of Duke Energy Service Areas are currently in America/New_York timezone
 # May need to re-think this if that ever changes and determine timezone based
 # on the service address somehow.
@@ -94,8 +97,51 @@ def _describe_request_error(err: BaseException) -> str:
 # reads the time zone database from disk, which must not happen in the
 # event loop (the reason dt_util.async_get_time_zone exists).
 _DUKE_TZ = ZoneInfo("America/New_York")
-_BASE_TIMES_ET = (time(9, 0), time(14, 0), time(19, 0))
 _OFFSET_WINDOW = timedelta(hours=2)
+_POLL_SLOT_COUNT = 3
+# Slots closer than this would make a retry little more than a repeat.
+_POLL_TIME_MIN_GAP = timedelta(hours=2)
+
+
+def parse_poll_times(values: Iterable[str]) -> tuple[time, ...]:
+    """
+    Return the poll slots for "HH:MM" choices, sorted.
+
+    Raises ValueError unless there are exactly three, each one of
+    POLL_TIME_CHOICES, at least _POLL_TIME_MIN_GAP apart.
+    """
+    values = list(values)
+    if len(values) != _POLL_SLOT_COUNT or not set(values) <= set(POLL_TIME_CHOICES):
+        msg = f"poll times must be three of {POLL_TIME_CHOICES}: {values}"
+        raise ValueError(msg)
+    slots = sorted(time.fromisoformat(value) for value in values)
+    day = date.min
+    for earlier, later in itertools.pairwise(slots):
+        gap = datetime.combine(day, later) - datetime.combine(day, earlier)
+        if gap < _POLL_TIME_MIN_GAP:
+            msg = f"poll times must be at least {_POLL_TIME_MIN_GAP} apart: {values}"
+            raise ValueError(msg)
+    return tuple(slots)
+
+
+def poll_times_option(options: Mapping[str, Any]) -> tuple[str, ...]:
+    """Return an entry's poll times, sorted, or the default if unset or invalid."""
+    stored = options.get("poll_times")
+    if stored is None:
+        return DEFAULT_POLL_TIMES
+    try:
+        parse_poll_times(stored)
+    except (TypeError, ValueError):
+        # Only a hand-edited entry can get here: the options flow validates
+        # what it saves.
+        _LOGGER.warning(
+            "Ignoring invalid Duke Energy poll times %s; using %s",
+            stored,
+            ", ".join(DEFAULT_POLL_TIMES),
+        )
+        return DEFAULT_POLL_TIMES
+    return tuple(sorted(stored))
+
 
 # 4xx statuses that say nothing about where Duke's history ends: a rejected
 # token, a CDN refusal, or a busy server. Any other 4xx ends the backward walk.
@@ -386,11 +432,32 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             _LOGGER.debug("Daily polling offset for %s: %s", day, self._daily_offset)
         return self._daily_offset  # type: ignore[return-value]
 
+    def _next_poll_time(self, now: datetime, done_day: date | None) -> datetime:
+        """
+        Return the first slot after now, skipping days up to done_day.
+
+        Slots are laid out per ET date, then moved by that date's offset, so
+        a late slot can land just past midnight.
+        """
+        base_times = parse_poll_times(poll_times_option(self.config_entry.options))
+        day = now.date()
+        while True:
+            if done_day is None or day > done_day:
+                offset = self._get_or_create_daily_offset(day)
+                for base_time in base_times:
+                    candidate = (
+                        datetime.combine(day, base_time, tzinfo=_DUKE_TZ) + offset
+                    )
+                    if candidate > now:
+                        return candidate
+            day += timedelta(days=1)
+
     def _schedule_next_check(self, *, had_success: bool) -> None:
         """
-        Schedule the next data check near 9am, 2pm, or 7pm ET.
+        Schedule the next data check at the next poll slot.
 
-        Applies a per-user per-day offset of up to ±2 hours.
+        Applies a per-user per-day offset of up to ±2 hours. After a
+        successful poll the rest of its day's slots are skipped.
         """
         # A refresh already in flight when shutdown began still reaches its
         # finally block; without this it would re-arm the timer we just killed.
@@ -402,27 +469,10 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             self._unsub_scheduled = None
 
         now = dt_util.now(_DUKE_TZ)
-        next_poll_time: datetime | None = None
-
-        if not had_success:
-            today_offset = self._get_or_create_daily_offset(now.date())
-            for base_time in _BASE_TIMES_ET:
-                candidate = (
-                    datetime.combine(now.date(), base_time, tzinfo=_DUKE_TZ)
-                    + today_offset
-                )
-                if candidate > now:
-                    next_poll_time = candidate
-                    break
-
-        if next_poll_time is None:
-            # Success, or no remaining windows today — schedule for first slot tomorrow.
-            tomorrow = now.date() + timedelta(days=1)
-            tomorrow_offset = self._get_or_create_daily_offset(tomorrow)
-            next_poll_time = (
-                datetime.combine(tomorrow, _BASE_TIMES_ET[0], tzinfo=_DUKE_TZ)
-                + tomorrow_offset
-            )
+        # The day the poll was for, not the clock's: a poll that started
+        # before midnight and finished after it must not skip the new day.
+        done_day = (self._last_successful_date or now.date()) if had_success else None
+        next_poll_time = self._next_poll_time(now, done_day)
 
         _LOGGER.debug("Next Duke Energy check scheduled for %s", next_poll_time)
         self.next_poll_time = next_poll_time
@@ -439,6 +489,21 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         self._unsub_scheduled = async_track_point_in_time(
             self.hass, _trigger_refresh, next_poll_time
         )
+
+    @callback
+    def async_reschedule(self) -> None:
+        """
+        Re-arm the poll timer for the current poll times.
+
+        A poll in progress re-arms it when it finishes, and before the first
+        poll ends there is no timer to move.
+        """
+        if self.status == STATUS_FETCHING or self._unsub_scheduled is None:
+            return
+        today = dt_util.now(_DUKE_TZ).date()
+        self._schedule_next_check(had_success=self._last_successful_date == today)
+        # Next Duke poll reads next_poll_time.
+        self.async_update_listeners()
 
     async def _async_update_data(self) -> None:
         """Insert Duke Energy statistics."""

@@ -48,6 +48,7 @@ from custom_components.duke_energy.coordinator import (
     _temperature_statistic_id,
     account_device_identifier,
     meter_device_identifier,
+    parse_poll_times,
 )
 
 from .conftest import BILLING_CYCLES_PAYLOAD, StatsStore
@@ -1074,6 +1075,216 @@ async def test_retry_slots_share_the_daily_offset(
 
     assert mock_api_with_meters.get_meters.call_count == 2
     assert coordinator.next_poll_time - first == timedelta(hours=5)
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        (["09:00", "14:00", "19:00"], (time(9), time(14), time(19))),
+        # Sorted, and slots exactly 2 hours apart are allowed.
+        (["22:00", "06:00", "08:00"], (time(6), time(8), time(22))),
+    ],
+)
+def test_parse_poll_times(values: list[str], expected: tuple[time, ...]) -> None:
+    """Valid poll times come back sorted as times."""
+    assert parse_poll_times(values) == expected
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["06:00", "07:00", "12:00"],  # under 2 hours apart
+        ["06:00", "06:00", "12:00"],  # duplicate
+        ["05:00", "12:00", "18:00"],  # before the earliest choice
+        ["06:00", "12:00", "23:00"],  # after the latest choice
+        ["06:30", "12:00", "18:00"],  # not on the hour
+        ["06:00", "12:00"],  # too few
+        ["06:00", "10:00", "14:00", "18:00"],  # too many
+    ],
+)
+def test_parse_poll_times_rejects(values: list[str]) -> None:
+    """Poll times outside the choices or too close together are refused."""
+    with pytest.raises(ValueError, match="poll times"):
+        parse_poll_times(values)
+
+
+def _set_poll_times(
+    hass: HomeAssistant, entry: MockConfigEntry, poll_times: object
+) -> None:
+    """Store poll times in the entry options."""
+    hass.config_entries.async_update_entry(entry, options={"poll_times": poll_times})
+
+
+def _fix_offset(monkeypatch: pytest.MonkeyPatch, offset: timedelta) -> None:
+    """Give every day the same poll offset."""
+    monkeypatch.setattr(
+        DukeEnergyCoordinator,
+        "_get_or_create_daily_offset",
+        lambda _self, _day: offset,
+    )
+
+
+async def test_schedule_uses_configured_poll_times(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A poll without yesterday's reading retries at the next configured slot."""
+    _fix_offset(monkeypatch, timedelta(minutes=-30))
+    freezer.move_to(datetime(2026, 6, 15, 11, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    _set_poll_times(hass, mock_config_entry, ["08:00", "06:00", "16:00"])
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.next_poll_time == datetime(2026, 6, 15, 15, 30, tzinfo=_ET)
+
+
+@pytest.mark.parametrize(
+    "poll_times",
+    [["06:00", "07:00", "12:00"], "09:00", 5],
+    ids=["too-close", "string", "number"],
+)
+async def test_invalid_stored_poll_times_use_default(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    poll_times: object,
+) -> None:
+    """A hand-edited, invalid schedule falls back to 9am/2pm/7pm."""
+    _fix_offset(monkeypatch, timedelta(0))
+    freezer.move_to(datetime(2026, 6, 15, 11, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    _set_poll_times(hass, mock_config_entry, poll_times)
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.next_poll_time == datetime(2026, 6, 15, 14, tzinfo=_ET)
+    assert "Ignoring invalid Duke Energy poll times" in caplog.text
+
+
+async def test_late_slot_lands_past_midnight(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 22:00 slot moved past midnight still runs, then the new day's slots."""
+    _fix_offset(monkeypatch, timedelta(hours=2))
+    freezer.move_to(datetime(2026, 6, 15, 21, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    _set_poll_times(hass, mock_config_entry, ["06:00", "14:00", "22:00"])
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    late = coordinator.next_poll_time
+    assert late == datetime(2026, 6, 16, 0, tzinfo=_ET)
+
+    # Nothing for June 15 yet when it runs: retry at June 16's first slot.
+    freezer.move_to(late + timedelta(seconds=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert mock_api_with_meters.get_meters.call_count == 2
+    assert coordinator.next_poll_time == datetime(2026, 6, 16, 8, tzinfo=_ET)
+
+
+async def test_success_finishing_after_midnight_keeps_next_day(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A successful poll that ends after midnight does not skip the new day."""
+    _fix_offset(monkeypatch, timedelta(0))
+    freezer.move_to(datetime(2026, 6, 15, 23, 59, 50, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    reading = datetime(2026, 6, 14, 1, tzinfo=_ET)
+    _usage_by_serial(
+        mock_api_with_meters, {"123": {reading: {"energy": 1.0, "temperature": 70}}}
+    )
+    meters = mock_api_with_meters.get_meters.return_value
+
+    async def _meters_then_midnight() -> dict:
+        freezer.move_to(datetime(2026, 6, 16, 0, 0, 30, tzinfo=_ET))
+        return meters
+
+    mock_api_with_meters.get_meters.side_effect = _meters_then_midnight
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    # June 15's poll got June 14's reading; June 16 still gets its own poll.
+    assert coordinator.next_poll_time == datetime(2026, 6, 16, 9, tzinfo=_ET)
+
+
+async def test_reschedule_moves_the_next_poll(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """New poll times re-arm the timer and update the listeners."""
+    _fix_offset(monkeypatch, timedelta(0))
+    freezer.move_to(datetime(2026, 6, 15, 11, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert coordinator.next_poll_time == datetime(2026, 6, 15, 14, tzinfo=_ET)
+    listener = Mock()
+    coordinator.async_add_listener(listener)
+
+    _set_poll_times(hass, mock_config_entry, ["06:00", "12:00", "18:00"])
+    coordinator.async_reschedule()
+
+    assert coordinator.next_poll_time == datetime(2026, 6, 15, 12, tzinfo=_ET)
+    listener.assert_called_once()
+
+    # The new timer fires; the old 2pm one is gone.
+    freezer.move_to(datetime(2026, 6, 15, 12, 0, 1, tzinfo=_ET))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert mock_api_with_meters.get_meters.call_count == 2
+    freezer.move_to(datetime(2026, 6, 15, 14, 0, 1, tzinfo=_ET))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert mock_api_with_meters.get_meters.call_count == 2
+
+
+async def test_reschedule_waits_for_running_poll(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+) -> None:
+    """Before the first poll ends there is no timer to move."""
+    mock_config_entry.add_to_hass(hass)
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    coordinator.async_reschedule()
+
+    assert coordinator.next_poll_time is None
+    assert coordinator._unsub_scheduled is None
 
 
 async def test_refresh_in_flight_at_shutdown_does_not_reschedule(

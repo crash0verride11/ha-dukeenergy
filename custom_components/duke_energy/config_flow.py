@@ -37,7 +37,14 @@ from homeassistant.helpers.selector import (
 )
 from yarl import URL
 
-from .const import DOMAIN, MOBILE_REDIRECT_URI, SERVICE_TYPES
+from .const import (
+    DEFAULT_POLL_TIMES,
+    DOMAIN,
+    MOBILE_REDIRECT_URI,
+    POLL_TIME_CHOICES,
+    SERVICE_TYPES,
+)
+from .coordinator import parse_poll_times, poll_times_option
 from .oauth import DukeEnergyOAuth2Implementation, InvalidIdTokenError
 
 if TYPE_CHECKING:
@@ -300,8 +307,13 @@ def _price_unit(service_type: str) -> str:
     return f"$/{SERVICE_TYPES[service_type].unit}"
 
 
-# Menu sentinel that finishes the flow instead of routing to a meter.
+# Menu sentinels that open the poll schedule or finish the flow instead of
+# routing to a meter.
+_POLL_SCHEDULE = "poll_schedule"
 _SAVE = "save"
+
+# Fields of the poll schedule step, one per daily slot.
+_POLL_TIME_FIELDS = ("first_poll", "second_poll", "third_poll")
 
 
 def _is_tracked(cost_config: dict[str, Any]) -> bool:
@@ -311,13 +323,15 @@ def _is_tracked(cost_config: dict[str, Any]) -> bool:
 
 class DukeEnergyOptionsFlow(OptionsFlow):
     """
-    Handle per-meter cost tracking options.
+    Handle per-meter cost tracking and poll schedule options.
 
     A menu lists each supported meter; picking one opens a sub-step where its
     cost source is set to ``sensor`` (price from a sensor's statistics/state),
-    ``static`` (a fixed rate), or ``off`` (no cost tracking). Choosing "Save"
-    writes the per-meter configuration to ``cost_meters`` and, if requested,
-    rebuilds historical cost from the stored consumption.
+    ``static`` (a fixed rate), or ``off`` (no cost tracking). The menu's poll
+    schedule row sets the three daily poll times. Choosing "Save" writes the
+    per-meter configuration to ``cost_meters`` and the poll times to
+    ``poll_times`` and, if requested, rebuilds historical cost from the stored
+    consumption.
     """
 
     config_entry: DukeEnergyConfigEntry
@@ -325,6 +339,8 @@ class DukeEnergyOptionsFlow(OptionsFlow):
     _meters: dict[str, str]
     _cost_meters: dict[str, dict[str, Any]]
     _current_serial: str
+    # Sorted "HH:MM" poll times being edited.
+    _poll_times: tuple[str, ...]
     _rebuild_task: asyncio.Task[None] | None = None
     # Error shown on the save form after a rebuild did not complete.
     _save_error: str | None = None
@@ -363,11 +379,14 @@ class DukeEnergyOptionsFlow(OptionsFlow):
                     "cost_meters", {}
                 ).items()
             }
+            self._poll_times = poll_times_option(self.config_entry.options)
 
         if user_input is not None:
             choice = user_input["meter"]
             if choice == _SAVE:
                 return await self.async_step_save()
+            if choice == _POLL_SCHEDULE:
+                return await self.async_step_poll_schedule()
             self._current_serial = choice
             return await self.async_step_meter()
 
@@ -377,6 +396,12 @@ class DukeEnergyOptionsFlow(OptionsFlow):
             )
             for serial, service_type in self._meters.items()
         ]
+        options.append(
+            SelectOptionDict(
+                value=_POLL_SCHEDULE,
+                label=f"Poll schedule: {', '.join(self._poll_times)} ET",
+            )
+        )
         options.append(SelectOptionDict(value=_SAVE, label="Save and apply"))
         schema = vol.Schema(
             {
@@ -479,6 +504,41 @@ class DukeEnergyOptionsFlow(OptionsFlow):
             },
         )
 
+    async def async_step_poll_schedule(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Set the three daily poll times."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            chosen = [user_input[field] for field in _POLL_TIME_FIELDS]
+            try:
+                parse_poll_times(chosen)
+            except ValueError:
+                errors["base"] = "poll_times_too_close"
+            else:
+                self._poll_times = tuple(sorted(chosen))
+                return await self.async_step_init()
+
+        defaults = (
+            [user_input[field] for field in _POLL_TIME_FIELDS]
+            if user_input is not None
+            else self._poll_times
+        )
+        choices = SelectSelector(
+            SelectSelectorConfig(
+                options=list(POLL_TIME_CHOICES), mode=SelectSelectorMode.DROPDOWN
+            )
+        )
+        schema = vol.Schema(
+            {
+                vol.Required(field, default=default): choices
+                for field, default in zip(_POLL_TIME_FIELDS, defaults, strict=True)
+            }
+        )
+        return self.async_show_form(
+            step_id="poll_schedule", data_schema=schema, errors=errors
+        )
+
     async def async_step_save(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -492,6 +552,9 @@ class DukeEnergyOptionsFlow(OptionsFlow):
                 self.config_entry, options=self._options()
             )
             coordinator = self._coordinator()
+            if coordinator is not None:
+                # The next poll is already timed for the old schedule.
+                coordinator.async_reschedule()
             if not user_input.get("backfill_cost", False):
                 # Apply the new settings now rather than at the next poll,
                 # which can be a day away. Needs only the recorder. While the
@@ -576,7 +639,7 @@ class DukeEnergyOptionsFlow(OptionsFlow):
 
     def _options(self) -> dict[str, Any]:
         """
-        Return the entry options for the edited cost configuration.
+        Return the entry options for the edited configuration.
 
         Meters going from off to tracked are added to ``cost_reenabled`` so
         the coordinator restarts a flat-rate meter's costs at the current bill
@@ -592,11 +655,16 @@ class DukeEnergyOptionsFlow(OptionsFlow):
                 reenabled.discard(serial)
             elif not _is_tracked(old_meters.get(serial, {})):
                 reenabled.add(serial)
-        return {
+        options: dict[str, Any] = {
             "cost_meters": self._cost_meters,
             "cost_reenabled": sorted(reenabled),
             "backfill_cost": False,
         }
+        # The default is left unstored, so a later default reaches entries
+        # that never changed it.
+        if self._poll_times != DEFAULT_POLL_TIMES:
+            options["poll_times"] = list(self._poll_times)
+        return options
 
     async def _entity_usable_for_price(self, entity_id: str) -> bool:
         """

@@ -123,7 +123,8 @@ Once Duke stops reporting a meter (or an account), its device can be deleted fro
 
 ### When is new data retrieved?
 
-#### 09:00, 14:00, and 19:00
+#### 09:00, 14:00, and 19:00 Eastern by default
+* Change them under the integration's options → **Poll schedule**: any three whole hours from 06:00 to 22:00 Eastern, at least 2 hours apart
 * +/- a random interval up to 2 hours
   * The integration SHA-256 hashes "{entry_id}:{YYYY-MM-DD}", takes the first 8 hex chars as an integer, maps it into [-2hr, +2hr] in milliseconds, and stores it as a timedelta.
 * Stops polling after data retrieved successfully for all meters
