@@ -172,8 +172,8 @@ async def test_update(
 
     # --- Incremental refresh on a later day: the one reading equals the last
     # stored start, so it is filtered out and the consumption insert is empty.
-    # Tick 48h so we deterministically cross both the next scheduled slot (at
-    # most ~26h out given the ±2h offset) and into a new ET day — otherwise the
+    # Tick 48h so we deterministically cross both the next scheduled slot
+    # (tomorrow's first, under 48h out) and into a new ET day — otherwise the
     # scheduled poll could land on the same day and short-circuit on the
     # "already retrieved today" guard before get_meters is called. ---
     freezer.tick(timedelta(hours=48))
@@ -1025,7 +1025,7 @@ async def test_schedule_next_check(
     reading_day: int,
     expected_day: date,
 ) -> None:
-    """The next poll lands within ±2h of the next 9am/2pm/7pm ET slot."""
+    """The next poll lands within ±1h of the next 9am/2pm/7pm ET slot."""
     freezer.move_to(now)
     mock_config_entry.add_to_hass(hass)
     reading = datetime(2026, 6, reading_day, 1, tzinfo=_ET)
@@ -1043,7 +1043,7 @@ async def test_schedule_next_check(
     assert next_poll.astimezone(_ET).date() == expected_day
     assert any(
         abs(next_poll - datetime.combine(expected_day, slot, tzinfo=_ET))
-        <= timedelta(hours=2)
+        <= timedelta(hours=1)
         for slot in (time(9), time(14), time(19))
     )
 
@@ -1172,35 +1172,6 @@ async def test_invalid_stored_poll_times_use_default(
 
     assert coordinator.next_poll_time == datetime(2026, 6, 15, 14, tzinfo=_ET)
     assert "Ignoring invalid Duke Energy poll times" in caplog.text
-
-
-async def test_late_slot_lands_past_midnight(
-    hass: HomeAssistant,
-    mock_config_entry: MockConfigEntry,
-    mock_api_with_meters: AsyncMock,
-    stats_store: StatsStore,
-    freezer: FrozenDateTimeFactory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A 22:00 slot moved past midnight still runs, then the new day's slots."""
-    _fix_offset(monkeypatch, timedelta(hours=2))
-    freezer.move_to(datetime(2026, 6, 15, 21, tzinfo=_ET))
-    mock_config_entry.add_to_hass(hass)
-    _set_poll_times(hass, mock_config_entry, ["06:00", "14:00", "22:00"])
-    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
-
-    await coordinator.async_refresh()
-    await hass.async_block_till_done()
-    late = coordinator.next_poll_time
-    assert late == datetime(2026, 6, 16, 0, tzinfo=_ET)
-
-    # Nothing for June 15 yet when it runs: retry at June 16's first slot.
-    freezer.move_to(late + timedelta(seconds=1))
-    async_fire_time_changed(hass)
-    await hass.async_block_till_done(wait_background_tasks=True)
-
-    assert mock_api_with_meters.get_meters.call_count == 2
-    assert coordinator.next_poll_time == datetime(2026, 6, 16, 8, tzinfo=_ET)
 
 
 async def test_success_finishing_after_midnight_keeps_next_day(

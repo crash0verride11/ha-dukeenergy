@@ -6,7 +6,7 @@ A custom component to sync historical electricity usage for Duke Energy customer
 This is a fork of [hunterjm](https://github.com/hunterjm/ha-dukeenergy)'s work with my own improvements, in order of addition: 
 - Gas meter readings
 - Average temperature readings — 1 per Duke account, as meters at the same location have the same temperature reading.
-- Polling timing improvements — up to three semi-random polls over a narrower window, see FAQ
+- Polling timing improvements — up to three semi-random polls a day at times you can choose, see FAQ
 - Cost statistics — configure a price and the integration calculates a running total, see configuration below
 - Account and meter entities:
   - Account entities: Update progress (`Status`), when the integration last polled (`Last updated`) and will next poll (`Next scheduled update`), `Cost last bill cycle`, `Cost this time last year`, `Bill balance`, `Bill due date`, `Bill status`
@@ -125,8 +125,8 @@ Once Duke stops reporting a meter (or an account), its device can be deleted fro
 
 #### 09:00, 14:00, and 19:00 Eastern by default
 * Change them under the integration's options → **Poll schedule**: any three whole hours from 06:00 to 22:00 Eastern, at least 2 hours apart
-* +/- a random interval up to 2 hours
-  * The integration SHA-256 hashes "{entry_id}:{YYYY-MM-DD}", takes the first 8 hex chars as an integer, maps it into [-2hr, +2hr] in milliseconds, and stores it as a timedelta.
+* +/- a random interval up to 1 hour
+  * The integration SHA-256 hashes "{entry_id}:{YYYY-MM-DD}", takes the first 8 hex chars as an integer, maps it into [-1hr, +1hr] in milliseconds, and stores it as a timedelta.
 * Stops polling after data retrieved successfully for all meters
 * Consistent timing across restarts, different for every user, different every day
 * Consistent offsets across intervals

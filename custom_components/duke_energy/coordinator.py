@@ -87,7 +87,7 @@ def _describe_request_error(err: BaseException) -> str:
 
 # Duke Energy data is typically available by 8am ET.
 # Check at three daily slots in ET (9am, 2pm and 7pm unless the options set
-# others), each shifted by a per-user per-day random offset in [-2hr, +2hr]
+# others), each shifted by a per-user per-day random offset in [-1hr, +1hr]
 # derived from the config entry ID and date. Using the same offset for all
 # three slots keeps their spacing intact while distributing load across users.
 # All of Duke Energy Service Areas are currently in America/New_York timezone
@@ -97,7 +97,7 @@ def _describe_request_error(err: BaseException) -> str:
 # reads the time zone database from disk, which must not happen in the
 # event loop (the reason dt_util.async_get_time_zone exists).
 _DUKE_TZ = ZoneInfo("America/New_York")
-_OFFSET_WINDOW = timedelta(hours=2)
+_OFFSET_WINDOW = timedelta(hours=1)
 _POLL_SLOT_COUNT = 3
 # Slots closer than this would make a retry little more than a repeat.
 _POLL_TIME_MIN_GAP = timedelta(hours=2)
@@ -436,8 +436,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         """
         Return the first slot after now, skipping days up to done_day.
 
-        Slots are laid out per ET date, then moved by that date's offset, so
-        a late slot can land just past midnight.
+        Slots are laid out per ET date, then moved by that date's offset.
         """
         base_times = parse_poll_times(poll_times_option(self.config_entry.options))
         day = now.date()
@@ -456,7 +455,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         """
         Schedule the next data check at the next poll slot.
 
-        Applies a per-user per-day offset of up to ±2 hours. After a
+        Applies a per-user per-day offset of up to ±1 hour. After a
         successful poll the rest of its day's slots are skipped.
         """
         # A refresh already in flight when shutdown began still reaches its
