@@ -70,9 +70,6 @@ A Safari version of OAuth Assist for HA is now available, but there are no plans
 11. Start the authentication process in Home Assistant and choose **Browser extension (OAuth Assist for HA)**.
 12. **First sign-in:** Safari only applies User-Agent changes when Content Blockers are on for the site. With the Duke sign-in page open, turn Content Blockers on for it from the address bar, or in Safari → Settings → Websites → Content Blockers. You will likely need to click the `Open Website` button in Home Assistant again or restart the first sign-in.
 
-### Legacy Chrome Extension
-The previous Duke Energy-specific extension will continue to work for the time being and is available for [download here](https://github.com/crash0verride11/aiodukeenergy/releases/download/latest/chrome-extension.zip), however I will no longer be maintaining it.
-
 ### Manual Authentication
 > On non-iOS devices, manually configuring the browser's user agent is required.
 
