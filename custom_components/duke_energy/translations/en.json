@@ -20,7 +20,7 @@
             "default": "Successfully authenticated with Duke Energy. Up to three years of usage history is now downloading in the background. **Check its status on the account device page.**\n&nbsp;"
         },
         "error": {
-            "authorize_rejected": "Duke Energy rejected the sign-in before issuing a code, meaning the login page still saw a desktop browser. Set the iPhone User-Agent from step 2, then try the sign-in link again.",
+            "authorize_rejected": "Duke Energy didn't receive an iPhone User-Agent, so the sign-in didn't complete. Check the sign-in tab is using an iPhone User-Agent (step 2), reload, and sign in again.",
             "invalid_callback_url": "That address is not an expected callback URL. Copy the entire address from the address bar after signing in.",
             "state_mismatch": "That address belongs to a different sign-in attempt. Open the sign-in link above again and paste the new address."
         },
@@ -59,13 +59,25 @@
     "options": {
         "step": {
             "init": {
-                "title": "Cost tracking",
-                "description": "Configure how energy cost is recorded alongside usage. Pick a meter to set its cost source, then choose Save to apply.",
-                "data": {
-                    "meter": "Meter"
-                },
-                "data_description": {
-                    "meter": "Choose a meter to configure, or Save and apply to finish."
+                "title": "Options",
+                "description": "Choose when Duke Energy is checked for new usage, and how each meter's cost is recorded.\n\n**All scheduled poll times are offset by up to 1 hour earlier or later** to prevent users from polling at once.",
+                "sections": {
+                    "poll_schedule": {
+                        "name": "Poll schedule",
+                        "description": "Choose three times (ET) to check yesterday's usage, at least 2 hours apart. Once yesterday's usage arrives, the rest of that day's checks are skipped. The Next scheduled update sensor shows the next check.",
+                        "data": {
+                            "first_poll": "First check base",
+                            "second_poll": "Second check base",
+                            "third_poll": "Third check base"
+                        }
+                    },
+                    "cost_tracking": {
+                        "name": "Cost tracking",
+                        "description": "Pick a meter to set its cost source, or Save and apply to finish.",
+                        "data": {
+                            "meter": "Meter"
+                        }
+                    }
                 }
             },
             "meter": {
@@ -97,11 +109,12 @@
             "price_required": "Enter a static price, or choose a different cost source.",
             "invalid_price": "The static price must be a positive number.",
             "cost_rebuild_failed": "Your cost settings were saved, but historical costs could not be rebuilt. Check that each price entity is available, then try again, or save without backfill.",
-            "cost_rebuild_not_loaded": "Your cost settings were saved, but historical costs could not be rebuilt because Duke Energy was not running (for example, while it reloads). Try again once it has loaded, or save without backfill."
+            "cost_rebuild_not_loaded": "Your cost settings were saved, but historical costs could not be rebuilt because Duke Energy was not running (for example, while it reloads). Try again once it has loaded, or save without backfill.",
+            "poll_times_too_close": "Choose three different times at least 2 hours apart."
         },
         "abort": {
             "no_meters": "No supported electric or gas meters were found for this account.",
-            "not_loaded": "Duke Energy is not running. Cost tracking can be changed once it has loaded."
+            "not_loaded": "Duke Energy is not running. Options can be changed once it has loaded."
         },
         "progress": {
             "rebuild_cost": "Rebuilding historical costs from stored usage. This may take a moment."

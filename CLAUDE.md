@@ -24,7 +24,7 @@ The HA-specific bridge is `api.py:DukeEnergyAuth`, which subclasses `AbstractDuk
 
 Because the redirect goes to the mobile app's callback URL, HA can't receive it directly. `config_flow.py` opens with a menu (`pick_method`):
 - **Browser extension** (`auth`): the Chrome extension (source in `../aiodukeenergy/chrome-extension/`) catches the callback and hands it back to HA automatically.
-- **Manual paste** (`auth_manual`): the user opens the authorize URL, signs in, and pastes the resulting callback URL. `_parse_callback_url` checks it for an authorization error, a missing code, and a state that doesn't match the one this flow issued.
+- **Manual paste** (`auth_manual`): the user opens the authorize URL, signs in, and pastes the resulting callback URL. `_parse_callback_url` checks it for a rejected sign-in (an authorization error, or a page on Duke's public website, where Duke can also send it), a missing code, and a state that doesn't match the one this flow issued.
 
 Reauth offers the same two paths.
 
@@ -38,8 +38,9 @@ Reauth offers the same two paths.
 
 `coordinator.py:DukeEnergyCoordinator` is the heart of the integration. It:
 - Uses `DataUpdateCoordinator` but with `update_interval=None` — scheduling is manual (`_schedule_next_check`). Each scheduled poll, like the first refresh, runs as a config-entry background task, so unloading cancels it and HA shutdown doesn't wait on a backfill.
-- Polls at 9am, 2pm, and 7pm ET (all in `America/New_York`; `_DUKE_TZ` is a `ZoneInfo` built at import, which HA runs in an executor), with a per-user ±2-hour random offset derived from the config entry ID + date via SHA-256 to spread load. All three slots in a day share the same offset. A poll counts as up to date only when every supported meter returned a reading for yesterday; then the next poll is tomorrow's first slot, otherwise it retries at the next slot. Later same-day polls skip Duke ("already retrieved today") but still price any unpriced usage.
+- Polls at three daily slots in ET (all in `America/New_York`; `_DUKE_TZ` is a `ZoneInfo` built at import, which HA runs in an executor), 9am, 2pm and 7pm by default. The options flow's first form picks others in its Poll schedule section (beside the Cost tracking section's meter list): three whole hours from `const.POLL_TIME_CHOICES` (06:00–22:00), at least 2 hours apart (`parse_poll_times`), stored sorted in `options["poll_times"]` only when they differ from `DEFAULT_POLL_TIMES`. `poll_times_option` reads them back, falling back to the default (with a warning) for a hand-edited invalid value. Each slot gets a per-user ±1-hour random offset derived from the config entry ID + date via SHA-256 to spread load; all three slots in a day share it, so polls land between 05:00 and 23:00. A poll counts as up to date only when every supported meter returned a reading for yesterday; then the next poll is the first slot of the day after the poll's own date (not the clock's, so a poll that succeeds across midnight doesn't skip the new day), otherwise it retries at the next slot. Saving the options re-arms the pending poll for the new times (`async_reschedule`; skipped while a poll is fetching, whose finish re-arms it), keeping that rule: a day already up to date waits for tomorrow. Later same-day polls skip Duke ("already retrieved today") but still price any unpriced usage.
 - Tracks an update phase in `status` (`const.STATUS_*`): fetching → recording (statistics queued but not yet committed by the recorder) → complete, or failed. The wait for the recorder to commit is capped by `_RECORDER_FLUSH_TIMEOUT` (30 minutes): a poll that hits it fails and retries at the next slot, and the status stays on recording until the next poll moves it on.
+- A poll groups the supported meters by account (`srcAcctId`) and runs `_async_update_account` for each: the bill-cycle start is derived once, through the account's first meter, then each meter gets its bill-cycle summary (`_async_update_monthly_usage`) and consumption (`_async_update_consumption`, building on `_async_consumption_baseline`). Bill amounts come from the first summary that arrives, and temperature (`_async_update_temperature`) from the first meter with readings. `_finish_poll` sets the closing status and schedules the next poll.
 - Writes **external statistics** directly into the HA recorder, only when there are rows to write (an empty write still queues a recorder job). The statistics have no backing entities (a carrier-entity redesign was built and abandoned — branch `entities-unknown`, kept for reference only).
 - Statistic IDs follow the patterns `duke_energy:{type}_{serial}_energy_consumption`, `duke_energy:{type}_{serial}_energy_cost`, and `duke_energy:account_{srcAcctId}_temperature`. They key stored history, so they are built only by `_MeterSeries.for_meter()` (a meter's consumption ID, cost ID and name prefix) and `_temperature_statistic_id()`; the suffixes are constants that diagnostics counts by. A test pins the format.
 - Per-service-type facts live in `const.py:SERVICE_TYPES` (`ServiceType`): the read interval and query period (electric hourly/day, gas daily/week), the usage unit and the statistic's unit class, and the usage sensors' device class and suggested unit (gas suggests CCF so HA keeps Duke's unit). The options flow's price unit is `$/` plus the usage unit. A meter type is supported exactly when it has an entry (`_SUPPORTED_METER_TYPES`).
@@ -53,7 +54,7 @@ Configured per meter in the options flow (`config_flow.py:DukeEnergyOptionsFlow`
 - **static**: a fixed price per unit.
 - **off**: no cost statistic.
 
-`_async_update_costs()` runs after the meter loop and prices the **stored** consumption statistics, not the usage a poll just fetched, so usage left unpriced (e.g. while the price entity was unavailable) is caught up once a price exists. A new or re-enabled flat-rate series (static, or an entity without price history) starts at the account's current bill-cycle start, capped at 30 days before the meter's newest consumption; an entity with price history fills back as far as that history goes. Meters switched from off back on are tracked in `options["cost_reenabled"]`. Saving the options applies costs immediately (`async_update_costs`); the optional backfill reprices all stored consumption (`async_rebuild_costs`) behind a progress step, as a config-entry background task that an unload cancels. The options flow checks the entry is loaded before using its coordinator (HA drops `runtime_data` while unloaded, including mid-reload, and the frontend still offers the options cog in setup retry/error): opening it then aborts with `not_loaded`; saving keeps the settings, leaving pricing to the first poll after setup, and a requested backfill (or one an unload cancelled) returns to the save form with `cost_rebuild_not_loaded`. Cost writes are serialized by `_cost_lock`. Cost stats are has_sum=True, `StatisticMeanType.NONE`, in the HA currency.
+`_async_update_costs()` runs after the account loop and prices the **stored** consumption statistics, not the usage a poll just fetched, so usage left unpriced (e.g. while the price entity was unavailable) is caught up once a price exists. A new or re-enabled flat-rate series (static, or an entity without price history) starts at the account's current bill-cycle start, capped at 30 days before the meter's newest consumption; an entity with price history fills back as far as that history goes. Meters switched from off back on are tracked in `options["cost_reenabled"]`. Saving the options applies costs immediately (`async_update_costs`); the optional backfill reprices all stored consumption (`async_rebuild_costs`) behind a progress step, as a config-entry background task that an unload cancels. The options flow checks the entry is loaded before using its coordinator (HA drops `runtime_data` while unloaded, including mid-reload, and the frontend still offers the options cog in setup retry/error): opening it then aborts with `not_loaded`; saving keeps the settings, leaving pricing to the first poll after setup, and a requested backfill (or one an unload cancelled) returns to the save form with `cost_rebuild_not_loaded`. Cost writes are serialized by `_cost_lock`. Cost stats are has_sum=True, `StatisticMeanType.NONE`, in the HA currency.
 
 ### Diagnostics
 
@@ -71,7 +72,7 @@ External PyPI dependency (import name `aiodukeenergy_co`; dev source at `../aiod
 
 - Electric meters: hourly intervals, `UnitOfEnergy.KILO_WATT_HOUR`, `StatisticMeanType.NONE`, has_sum=True.
 - Gas meters: daily intervals, `UnitOfVolume.CENTUM_CUBIC_FEET`, `StatisticMeanType.NONE`, has_sum=True.
-- Temperature: daily (noon), `UnitOfTemperature.FAHRENHEIT`, `StatisticMeanType.ARITHMETIC`, has_sum=False. One temperature stat per account (not per meter), registered only for the first meter seen for each `accountNumber`.
+- Temperature: daily (noon), `UnitOfTemperature.FAHRENHEIT`, `StatisticMeanType.ARITHMETIC`, has_sum=False. One temperature stat per account (not per meter), written from the account's first meter that Duke returned readings for.
 - Daily consumption stats are registered at noon (start + 12h) to better represent when usage occurred.
 - Incremental polls refetch from 30 days before the last stored row. The oldest returned reading's stored row is the baseline: its sum is kept and every later reading is rewritten on top of it, so Duke's corrections replace stored values without restarting the sum. If no stored row overlaps what Duke returns, the sum resumes from the last stored row.
 - The baseline is looked up with the `"hour"` period, which returns rows as stored, and readings are compared by their stored start (noon for gas). A `"day"` period would regroup gas's noon-ET rows by midnight in HA's own time zone and, with HA set to UTC, re-add the baseline day on every poll.
@@ -86,11 +87,11 @@ Copy or symlink `custom_components/duke_energy/` into your HA config's `custom_c
 ### Linting
 
 ```bash
-uvx ruff check custom_components/
+uvx ruff check custom_components/ tests/
 uvx ruff format custom_components/ tests/
 ```
 
-`.ruff.toml` selects `ALL`, so a ruff upgrade can surface newly stabilized rules. `_async_update_data` carries `# noqa: PLR0912, PLR0915` for its branch and statement counts.
+`.ruff.toml` selects `ALL`, so a ruff upgrade can surface newly stabilized rules.
 
 ### Testing
 
@@ -103,7 +104,7 @@ uv run pytest tests/
 Or without a project venv (ephemeral):
 
 ```bash
-PYTHONPATH=. uvx --with "pytest-homeassistant-custom-component>=0.13.0" --with "freezegun>=1.5" --with "PyJWT>=2.8" --with "aiodukeenergy-co==1.5.3" pytest tests/
+PYTHONPATH=. uvx --with "pytest-homeassistant-custom-component>=0.13.0" --with "freezegun>=1.5" --with "PyJWT>=2.8" --with "aiodukeenergy-co==1.5.4" pytest tests/
 ```
 
 Key fixtures (`tests/conftest.py`):

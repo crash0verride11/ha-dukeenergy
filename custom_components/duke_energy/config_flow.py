@@ -19,6 +19,7 @@ from homeassistant.config_entries import (
     OptionsFlow,
 )
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers.selector import (
     BooleanSelector,
@@ -37,7 +38,14 @@ from homeassistant.helpers.selector import (
 )
 from yarl import URL
 
-from .const import DOMAIN, SERVICE_TYPES
+from .const import (
+    DEFAULT_POLL_TIMES,
+    DOMAIN,
+    MOBILE_REDIRECT_URI,
+    POLL_TIME_CHOICES,
+    SERVICE_TYPES,
+)
+from .coordinator import parse_poll_times, poll_times_option
 from .oauth import DukeEnergyOAuth2Implementation, InvalidIdTokenError
 
 if TYPE_CHECKING:
@@ -54,6 +62,11 @@ CONF_CALLBACK_URL = "callback_url"
 ERROR_AUTHORIZE_REJECTED = "authorize_rejected"
 ERROR_INVALID_CALLBACK_URL = "invalid_callback_url"
 ERROR_STATE_MISMATCH = "state_mismatch"
+
+# Duke's public website. A pasted address on one of these hosts means Duke
+# sent the browser back to the site instead of to the callback, which is how
+# a sign-in without an iPhone User-Agent can end, like an `error` callback.
+PUBLIC_SITE_HOSTS = frozenset({"duke-energy.com", "www.duke-energy.com"})
 
 STEP_AUTH_MANUAL_SCHEMA = vol.Schema(
     {
@@ -194,17 +207,22 @@ class DukeEnergyOAuth2FlowHandler(
         flow: the authorization code plus the decoded state.
 
         Raises:
-            InvalidCallbackURLError: If the URL is unusable, carries an
-                authorization error, lacks a code, or does not match the state
+            InvalidCallbackURLError: If the URL is unusable, is a page on
+                Duke's public website or carries an authorization error (both
+                a rejected sign-in), lacks a code, or does not match the state
                 issued for this flow.
 
         """
         try:
-            query = URL(raw_url.strip()).query
+            url = URL(raw_url.strip())
         except ValueError as err:
             raise InvalidCallbackURLError(ERROR_INVALID_CALLBACK_URL) from err
 
-        if "error" in query:
+        # Duke either bounced the browser to its website or returned an error:
+        # both mean the sign-in was rejected, not that the wrong address was
+        # pasted.
+        query = url.query
+        if url.host in PUBLIC_SITE_HOSTS or "error" in query:
             raise InvalidCallbackURLError(ERROR_AUTHORIZE_REJECTED)
 
         if not (code := query.get("code")):
@@ -213,12 +231,12 @@ class DukeEnergyOAuth2FlowHandler(
         if not self._expected_state or query.get("state") != self._expected_state:
             raise InvalidCallbackURLError(ERROR_STATE_MISMATCH)
 
+        # The redirect URI our implementation sent with the authorize request
+        # (DukeEnergyOAuth2Implementation.redirect_uri); the token exchange
+        # must repeat it.
         return {
             "code": code,
-            "state": {
-                "flow_id": self.flow_id,
-                "redirect_uri": self.flow_impl.redirect_uri,
-            },
+            "state": {"flow_id": self.flow_id, "redirect_uri": MOBILE_REDIRECT_URI},
         }
 
     async def async_step_reauth(self, _: Mapping[str, Any]) -> ConfigFlowResult:
@@ -290,8 +308,14 @@ def _price_unit(service_type: str) -> str:
     return f"$/{SERVICE_TYPES[service_type].unit}"
 
 
-# Menu sentinel that finishes the flow instead of routing to a meter.
+# Sections of the options form, and the meter list's sentinel that finishes
+# the flow instead of routing to a meter.
+_POLL_SCHEDULE = "poll_schedule"
+_COST_TRACKING = "cost_tracking"
 _SAVE = "save"
+
+# Fields of the poll schedule section, one per daily slot.
+_POLL_TIME_FIELDS = ("first_poll", "second_poll", "third_poll")
 
 
 def _is_tracked(cost_config: dict[str, Any]) -> bool:
@@ -301,12 +325,14 @@ def _is_tracked(cost_config: dict[str, Any]) -> bool:
 
 class DukeEnergyOptionsFlow(OptionsFlow):
     """
-    Handle per-meter cost tracking options.
+    Handle per-meter cost tracking and poll schedule options.
 
-    A menu lists each supported meter; picking one opens a sub-step where its
-    cost source is set to ``sensor`` (price from a sensor's statistics/state),
-    ``static`` (a fixed rate), or ``off`` (no cost tracking). Choosing "Save"
-    writes the per-meter configuration to ``cost_meters`` and, if requested,
+    The first form has two sections. Poll schedule holds the three daily poll
+    times. Cost tracking lists each supported meter; picking one opens a
+    sub-step where its cost source is set to ``sensor`` (price from a sensor's
+    statistics/state), ``static`` (a fixed rate), or ``off`` (no cost
+    tracking). Choosing "Save" writes the per-meter configuration to
+    ``cost_meters`` and the poll times to ``poll_times`` and, if requested,
     rebuilds historical cost from the stored consumption.
     """
 
@@ -315,6 +341,8 @@ class DukeEnergyOptionsFlow(OptionsFlow):
     _meters: dict[str, str]
     _cost_meters: dict[str, dict[str, Any]]
     _current_serial: str
+    # Sorted "HH:MM" poll times being edited.
+    _poll_times: tuple[str, ...]
     _rebuild_task: asyncio.Task[None] | None = None
     # Error shown on the save form after a rebuild did not complete.
     _save_error: str | None = None
@@ -333,7 +361,7 @@ class DukeEnergyOptionsFlow(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Show the meter menu and route to the chosen meter or to Save."""
+        """Show the poll times and meter list; route to a meter or to Save."""
         if not hasattr(self, "_meters"):
             # Setup registers the meters before the entry loads, so this needs
             # no Duke request. meter_info holds supported meters only.
@@ -353,29 +381,68 @@ class DukeEnergyOptionsFlow(OptionsFlow):
                     "cost_meters", {}
                 ).items()
             }
+            self._poll_times = poll_times_option(self.config_entry.options)
 
+        errors: dict[str, str] = {}
+        poll_times: list[str] | tuple[str, ...] = self._poll_times
+        choice = _SAVE
         if user_input is not None:
-            choice = user_input["meter"]
-            if choice == _SAVE:
-                return await self.async_step_save()
-            self._current_serial = choice
-            return await self.async_step_meter()
+            poll_times = [
+                user_input[_POLL_SCHEDULE][field] for field in _POLL_TIME_FIELDS
+            ]
+            choice = user_input[_COST_TRACKING]["meter"]
+            try:
+                parse_poll_times(poll_times)
+            except ValueError:
+                errors["base"] = "poll_times_too_close"
+            else:
+                self._poll_times = tuple(sorted(poll_times))
+                if choice == _SAVE:
+                    return await self.async_step_save()
+                self._current_serial = choice
+                return await self.async_step_meter()
 
-        options = [
+        poll_choices = SelectSelector(
+            SelectSelectorConfig(
+                options=list(POLL_TIME_CHOICES), mode=SelectSelectorMode.DROPDOWN
+            )
+        )
+        meter_options = [
             SelectOptionDict(
                 value=serial, label=self._meter_menu_label(serial, service_type)
             )
             for serial, service_type in self._meters.items()
         ]
-        options.append(SelectOptionDict(value=_SAVE, label="Save and apply"))
+        meter_options.append(SelectOptionDict(value=_SAVE, label="Save and apply"))
         schema = vol.Schema(
             {
-                vol.Required("meter", default=_SAVE): SelectSelector(
-                    SelectSelectorConfig(options=options, mode=SelectSelectorMode.LIST)
-                )
+                vol.Required(_POLL_SCHEDULE): section(
+                    vol.Schema(
+                        {
+                            vol.Required(field, default=default): poll_choices
+                            for field, default in zip(
+                                _POLL_TIME_FIELDS, poll_times, strict=True
+                            )
+                        }
+                    ),
+                    {"collapsed": False},
+                ),
+                vol.Required(_COST_TRACKING): section(
+                    vol.Schema(
+                        {
+                            vol.Required("meter", default=choice): SelectSelector(
+                                SelectSelectorConfig(
+                                    options=meter_options,
+                                    mode=SelectSelectorMode.LIST,
+                                )
+                            )
+                        }
+                    ),
+                    {"collapsed": False},
+                ),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
 
     def _meter_menu_label(self, serial: str, service_type: str) -> str:
         """Return a menu label summarizing a meter's current cost source."""
@@ -476,12 +543,15 @@ class DukeEnergyOptionsFlow(OptionsFlow):
         if user_input is not None:
             # Save before any rebuild, so the settings it prices with are the
             # ones later polls use, even if the dialog is closed mid-rebuild.
-            # No update listener is registered, so this does not reload; the
-            # coordinator picks the settings up at its next poll.
+            # No update listener is registered, so this does not reload: costs
+            # are applied below and the poll schedule by re-arming the timer.
             self.hass.config_entries.async_update_entry(
                 self.config_entry, options=self._options()
             )
             coordinator = self._coordinator()
+            if coordinator is not None:
+                # The next poll is already timed for the old schedule.
+                coordinator.async_reschedule()
             if not user_input.get("backfill_cost", False):
                 # Apply the new settings now rather than at the next poll,
                 # which can be a day away. Needs only the recorder. While the
@@ -566,7 +636,7 @@ class DukeEnergyOptionsFlow(OptionsFlow):
 
     def _options(self) -> dict[str, Any]:
         """
-        Return the entry options for the edited cost configuration.
+        Return the entry options for the edited configuration.
 
         Meters going from off to tracked are added to ``cost_reenabled`` so
         the coordinator restarts a flat-rate meter's costs at the current bill
@@ -582,11 +652,16 @@ class DukeEnergyOptionsFlow(OptionsFlow):
                 reenabled.discard(serial)
             elif not _is_tracked(old_meters.get(serial, {})):
                 reenabled.add(serial)
-        return {
+        options: dict[str, Any] = {
             "cost_meters": self._cost_meters,
             "cost_reenabled": sorted(reenabled),
             "backfill_cost": False,
         }
+        # The default is left unstored, so a later default reaches entries
+        # that never changed it.
+        if self._poll_times != DEFAULT_POLL_TIMES:
+            options["poll_times"] = list(self._poll_times)
+        return options
 
     async def _entity_usable_for_price(self, entity_id: str) -> bool:
         """

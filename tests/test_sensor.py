@@ -3,23 +3,35 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
+from typing import TYPE_CHECKING
 from unittest.mock import DEFAULT, AsyncMock, Mock
 
 from aiohttp import ClientError
-from freezegun.api import FrozenDateTimeFactory
-from homeassistant.const import STATE_UNKNOWN, UnitOfEnergy, UnitOfVolume
-from homeassistant.core import HomeAssistant
+from homeassistant.const import (
+    STATE_UNKNOWN,
+    EntityCategory,
+    UnitOfEnergy,
+    UnitOfVolume,
+)
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.entity import EntityCategory
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.duke_energy.const import DOMAIN
 from custom_components.duke_energy.sensor import _as_date, _as_float, _as_sentence
 
-from .conftest import StatsStore
+if TYPE_CHECKING:
+    from freezegun.api import FrozenDateTimeFactory
+    from homeassistant.core import HomeAssistant
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from .conftest import StatsStore
+
+
+def _cycle_start(year: int, month: int, day: int) -> datetime:
+    """Return a bill-cycle start as the coordinator passes it: naive midnight."""
+    return datetime.combine(date(year, month, day), time.min)
 
 
 async def _setup_entry(hass: HomeAssistant, entry: MockConfigEntry) -> None:
@@ -118,7 +130,7 @@ async def test_summary_sensor_values(
     assert mock_api_with_meters.get_monthly_usage.await_count == 1
     assert mock_api_with_meters.get_monthly_usage.await_args.kwargs[
         "start_date"
-    ] == datetime(2026, 6, 27)
+    ] == _cycle_start(2026, 6, 27)
 
     for key, expected in (
         ("usage_this_bill_cycle", "40.0"),
@@ -254,7 +266,7 @@ async def test_billing_cycles_fetched_once_per_account(
         call.kwargs["start_date"]
         for call in mock_api_with_meters.get_monthly_usage.await_args_list
     }
-    assert start_dates == {datetime(2026, 6, 27)}
+    assert start_dates == {_cycle_start(2026, 6, 27)}
 
 
 def _fail_monthly(
@@ -314,7 +326,7 @@ async def test_billing_cycle_rollover_day_keeps_ended_cycle(
 
     assert mock_api_with_meters.get_monthly_usage.await_args.kwargs[
         "start_date"
-    ] == datetime(2026, 5, 28)
+    ] == _cycle_start(2026, 5, 28)
 
 
 async def test_billing_cycle_cached_start_reused(
@@ -341,7 +353,7 @@ async def test_billing_cycle_cached_start_reused(
 
     assert mock_api_with_meters.get_monthly_usage.await_args.kwargs[
         "start_date"
-    ] == datetime(2026, 6, 27)
+    ] == _cycle_start(2026, 6, 27)
     this_id = _meter_eid(hass, mock_config_entry, "123", "usage_this_bill_cycle")
     assert hass.states.get(this_id).state == "40.0"
 
@@ -428,7 +440,8 @@ async def test_last_meter_change_ignores_catch_up_only_data(
     stats_store: StatsStore,
     auto_enable_custom_integrations: None,
 ) -> None:
-    """Historical rows without yesterday's data must not touch last_meter_change.
+    """
+    Historical rows without yesterday's data must not touch last_meter_change.
 
     Mirrors a catch-up poll: Duke returns older readings the recorder has not
     seen (so statistics are written) while yesterday is still unavailable, and

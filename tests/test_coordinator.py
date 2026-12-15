@@ -1,17 +1,14 @@
 """Tests for the Duke Energy coordinator."""
 
 import asyncio
-
-import pytest
-
 from datetime import date, datetime, time, timedelta
 from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
-from freezegun.api import FrozenDateTimeFactory
-
+import pytest
 from aiodukeenergy_co import DukeEnergyAuthError, DukeEnergyBlockedError
 from aiohttp import ClientConnectorError, ClientResponseError
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import (
     StatisticData,
@@ -29,7 +26,6 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
-
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
@@ -38,13 +34,13 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
 
+from custom_components.duke_energy import coordinator as coordinator_module
 from custom_components.duke_energy.const import (
     DOMAIN,
     STATUS_FAILED,
     STATUS_FETCHING,
     STATUS_RECORDING,
 )
-from custom_components.duke_energy import coordinator as coordinator_module
 from custom_components.duke_energy.coordinator import (
     DukeEnergyCoordinator,
     MeterInfo,
@@ -52,6 +48,7 @@ from custom_components.duke_energy.coordinator import (
     _temperature_statistic_id,
     account_device_identifier,
     meter_device_identifier,
+    parse_poll_times,
 )
 
 from .conftest import BILLING_CYCLES_PAYLOAD, StatsStore
@@ -74,7 +71,9 @@ def _meter(serial: str, service_type: str, account: str, src_acct_id: str) -> di
 def _usage_by_serial(mock_api: AsyncMock, usage: dict[str, dict]) -> None:
     """Serve each meter its own HOURLY/DAILY readings (MONTHLY unchanged)."""
 
-    def _dispatch(serial: str, interval: str, *_args: object, **_kwargs: object):
+    def _dispatch(
+        serial: str, interval: str, *_args: object, **_kwargs: object
+    ) -> dict:
         if interval == "MONTHLY":
             return {"data": BILLING_CYCLES_PAYLOAD, "missing": []}
         return {"data": usage.get(serial, {}), "missing": []}
@@ -140,7 +139,7 @@ async def test_update(
     stats_store: StatsStore,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """Coordinator inserts consumption + temperature stats, then refreshes incrementally."""
+    """Coordinator inserts consumption + temperature stats, then refreshes again."""
     mock_config_entry.add_to_hass(hass)
     coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
     consumption_id = "duke_energy:electric_123_energy_consumption"
@@ -173,8 +172,8 @@ async def test_update(
 
     # --- Incremental refresh on a later day: the one reading equals the last
     # stored start, so it is filtered out and the consumption insert is empty.
-    # Tick 48h so we deterministically cross both the next scheduled slot (at
-    # most ~26h out given the ±2h offset) and into a new ET day — otherwise the
+    # Tick 48h so we deterministically cross both the next scheduled slot
+    # (tomorrow's first, under 48h out) and into a new ET day — otherwise the
     # scheduled poll could land on the same day and short-circuit on the
     # "already retrieved today" guard before get_meters is called. ---
     freezer.tick(timedelta(hours=48))
@@ -218,7 +217,7 @@ def _fail_optional_request(mock_api: AsyncMock, request: str, error: Exception) 
         return
     dispatch = mock_api.get_energy_usage.side_effect
 
-    def _dispatch(serial: str, interval: str, *args: object, **kwargs: object):
+    def _dispatch(serial: str, interval: str, *args: object, **kwargs: object) -> dict:
         if interval == "MONTHLY":
             raise error
         return dispatch(serial, interval, *args, **kwargs)
@@ -423,7 +422,8 @@ async def test_consumption_resumes_sum_and_rewrites_lookback(
     stats_store: StatsStore,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """An incremental poll continues the stored sum and rewrites corrected reads.
+    """
+    An incremental poll continues the stored sum and rewrites corrected reads.
 
     The oldest returned read is the baseline: its stored row (and sum) is kept,
     and every later read is rewritten on top of it, so a corrected value in the
@@ -470,7 +470,8 @@ async def test_consumption_resumes_from_last_row_when_history_rolled_off(
     stats_store: StatsStore,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """With no stored row overlapping Duke's reads, the sum resumes from the last row.
+    """
+    With no stored row overlapping Duke's reads, the sum resumes from the last row.
 
     The period query starts at the oldest returned read, so it is empty when
     every stored row is older; the sum must not restart at zero.
@@ -507,7 +508,8 @@ async def test_consumption_no_recent_usage_skips_only_that_meter(
     stats_store: StatsStore,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """A meter with history but no new reads is skipped; later meters still update.
+    """
+    A meter with history but no new reads is skipped; later meters still update.
 
     The skip also covers its account's temperature, and the poll is not counted
     as up to date, so it retries at the next slot.
@@ -693,7 +695,7 @@ async def test_temperature_daily_rows_at_noon(
     stats_store: StatsStore,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """Hourly temperatures become one daily row at noon ET; missing reads are skipped."""
+    """Hourly temperatures become one daily row at noon ET; missing reads skipped."""
     freezer.move_to(datetime(2026, 6, 15, 6, tzinfo=_ET))
     mock_config_entry.add_to_hass(hass)
     _usage_by_serial(
@@ -823,12 +825,87 @@ async def test_temperature_one_stat_per_account(
     assert "duke_energy:gas_456_energy_consumption" in stats_store.data
 
 
+async def test_temperature_from_first_meter_with_readings(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """
+    An account's temperature comes from its first meter Duke sent reads for.
+
+    Here the first meter is new and Duke has nothing for it yet, so its empty
+    history must not stand in for the account's temperature.
+    """
+    freezer.move_to(datetime(2026, 6, 15, 6, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    mock_api.get_meters.return_value = {
+        "123": _meter("123", "ELECTRIC", "acct-1", "src-1"),
+        "789": _meter("789", "ELECTRIC", "acct-3", "src-3"),
+        "456": _meter("456", "GAS", "acct-1", "src-1"),
+    }
+    day = datetime(2026, 6, 14, tzinfo=_ET)
+    _usage_by_serial(
+        mock_api,
+        {
+            "456": {day: {"energy": 2.0, "temperature": 66}},
+            "789": {day + timedelta(hours=1): {"energy": 1.0, "temperature": 65}},
+        },
+    )
+    coordinator = DukeEnergyCoordinator(hass, mock_api, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success is True
+    assert _CONSUMPTION_ID not in stats_store.data
+    assert [r["mean"] for r in stats_store.data[_TEMPERATURE_ID]] == [66]
+    assert [
+        r["mean"] for r in stats_store.data["duke_energy:account_src-3_temperature"]
+    ] == [65]
+
+
+async def test_account_costs_from_first_summary_that_arrives(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api: AsyncMock,
+    stats_store: StatsStore,
+) -> None:
+    """If an account's first meter has no summary, bill amounts come from the next."""
+    mock_config_entry.add_to_hass(hass)
+    mock_api.get_meters.return_value = {
+        "123": _meter("123", "ELECTRIC", "acct-1", "src-1"),
+        "456": _meter("456", "GAS", "acct-1", "src-1"),
+    }
+    payload = mock_api.get_monthly_usage.return_value
+
+    async def _summary(serial: str, **_kwargs: object) -> dict:
+        if serial == "123":
+            raise TimeoutError
+        return payload
+
+    mock_api.get_monthly_usage.side_effect = _summary
+    coordinator = DukeEnergyCoordinator(hass, mock_api, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success is True
+    assert "123" not in coordinator.monthly_usage
+    assert coordinator.account_costs == {
+        "src-1": {"last_cycle": 185.50, "last_year": 310.00}
+    }
+
+
 def _fail_second_history_request(mock_api: AsyncMock, error: Exception) -> list:
     """Answer the first HOURLY/DAILY window, then raise on the next one."""
     calls: list = []
     reading = datetime(2026, 6, 14, 1, tzinfo=_ET)
 
-    def _dispatch(_serial: str, interval: str, *_args: object, **_kwargs: object):
+    def _dispatch(
+        _serial: str, interval: str, *_args: object, **_kwargs: object
+    ) -> dict:
         if interval == "MONTHLY":
             return {"data": BILLING_CYCLES_PAYLOAD, "missing": []}
         calls.append(interval)
@@ -901,7 +978,8 @@ async def test_history_outage_fails_poll_without_partial_import(
     error: Exception,
     cause: str,
 ) -> None:
-    """An outage mid-backfill fails the poll and writes nothing for the meter.
+    """
+    An outage mid-backfill fails the poll and writes nothing for the meter.
 
     Recording the windows fetched so far would look like a complete import,
     and the next poll would only fetch forward from it.
@@ -947,7 +1025,7 @@ async def test_schedule_next_check(
     reading_day: int,
     expected_day: date,
 ) -> None:
-    """The next poll lands within ±2h of the next 9am/2pm/7pm ET slot."""
+    """The next poll lands within ±1h of the next 9am/2pm/7pm ET slot."""
     freezer.move_to(now)
     mock_config_entry.add_to_hass(hass)
     reading = datetime(2026, 6, reading_day, 1, tzinfo=_ET)
@@ -965,7 +1043,7 @@ async def test_schedule_next_check(
     assert next_poll.astimezone(_ET).date() == expected_day
     assert any(
         abs(next_poll - datetime.combine(expected_day, slot, tzinfo=_ET))
-        <= timedelta(hours=2)
+        <= timedelta(hours=1)
         for slot in (time(9), time(14), time(19))
     )
 
@@ -999,6 +1077,220 @@ async def test_retry_slots_share_the_daily_offset(
     assert coordinator.next_poll_time - first == timedelta(hours=5)
 
 
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        (["09:00", "14:00", "19:00"], (time(9), time(14), time(19))),
+        # Sorted, and slots exactly 2 hours apart are allowed.
+        (["22:00", "06:00", "08:00"], (time(6), time(8), time(22))),
+    ],
+)
+def test_parse_poll_times(values: list[str], expected: tuple[time, ...]) -> None:
+    """Valid poll times come back sorted as times."""
+    assert parse_poll_times(values) == expected
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["06:00", "07:00", "12:00"],  # under 2 hours apart
+        ["06:00", "06:00", "12:00"],  # duplicate
+        ["05:00", "12:00", "18:00"],  # before the earliest choice
+        ["06:00", "12:00", "23:00"],  # after the latest choice
+        ["06:30", "12:00", "18:00"],  # not on the hour
+        ["06:00", "12:00"],  # too few
+        ["06:00", "10:00", "14:00", "18:00"],  # too many
+    ],
+)
+def test_parse_poll_times_rejects(values: list[str]) -> None:
+    """Poll times outside the choices or too close together are refused."""
+    with pytest.raises(ValueError, match="poll times"):
+        parse_poll_times(values)
+
+
+def _set_poll_times(
+    hass: HomeAssistant, entry: MockConfigEntry, poll_times: object
+) -> None:
+    """Store poll times in the entry options."""
+    hass.config_entries.async_update_entry(entry, options={"poll_times": poll_times})
+
+
+def _fix_offset(monkeypatch: pytest.MonkeyPatch, offset: timedelta) -> None:
+    """Give every day the same poll offset."""
+    monkeypatch.setattr(
+        DukeEnergyCoordinator,
+        "_get_or_create_daily_offset",
+        lambda _self, _day: offset,
+    )
+
+
+async def test_schedule_uses_configured_poll_times(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A poll without yesterday's reading retries at the next configured slot."""
+    _fix_offset(monkeypatch, timedelta(minutes=-30))
+    freezer.move_to(datetime(2026, 6, 15, 11, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    _set_poll_times(hass, mock_config_entry, ["08:00", "06:00", "16:00"])
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.next_poll_time == datetime(2026, 6, 15, 15, 30, tzinfo=_ET)
+
+
+@pytest.mark.parametrize(
+    "poll_times",
+    [["06:00", "07:00", "12:00"], "09:00", 5],
+    ids=["too-close", "string", "number"],
+)
+async def test_invalid_stored_poll_times_use_default(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    poll_times: object,
+) -> None:
+    """A hand-edited, invalid schedule falls back to 9am/2pm/7pm."""
+    _fix_offset(monkeypatch, timedelta(0))
+    freezer.move_to(datetime(2026, 6, 15, 11, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    _set_poll_times(hass, mock_config_entry, poll_times)
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.next_poll_time == datetime(2026, 6, 15, 14, tzinfo=_ET)
+    assert "Ignoring invalid Duke Energy poll times" in caplog.text
+
+
+async def test_success_finishing_after_midnight_keeps_next_day(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A successful poll that ends after midnight does not skip the new day."""
+    _fix_offset(monkeypatch, timedelta(0))
+    freezer.move_to(datetime(2026, 6, 15, 23, 59, 50, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    reading = datetime(2026, 6, 14, 1, tzinfo=_ET)
+    _usage_by_serial(
+        mock_api_with_meters, {"123": {reading: {"energy": 1.0, "temperature": 70}}}
+    )
+    meters = mock_api_with_meters.get_meters.return_value
+
+    async def _meters_then_midnight() -> dict:
+        freezer.move_to(datetime(2026, 6, 16, 0, 0, 30, tzinfo=_ET))
+        return meters
+
+    mock_api_with_meters.get_meters.side_effect = _meters_then_midnight
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    # June 15's poll got June 14's reading; June 16 still gets its own poll.
+    assert coordinator.next_poll_time == datetime(2026, 6, 16, 9, tzinfo=_ET)
+
+
+async def test_reschedule_moves_the_next_poll(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """New poll times re-arm the timer and update the listeners."""
+    _fix_offset(monkeypatch, timedelta(0))
+    freezer.move_to(datetime(2026, 6, 15, 11, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert coordinator.next_poll_time == datetime(2026, 6, 15, 14, tzinfo=_ET)
+    listener = Mock()
+    coordinator.async_add_listener(listener)
+
+    _set_poll_times(hass, mock_config_entry, ["06:00", "12:00", "18:00"])
+    coordinator.async_reschedule()
+
+    assert coordinator.next_poll_time == datetime(2026, 6, 15, 12, tzinfo=_ET)
+    listener.assert_called_once()
+
+    # The new timer fires; the old 2pm one is gone.
+    freezer.move_to(datetime(2026, 6, 15, 12, 0, 1, tzinfo=_ET))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert mock_api_with_meters.get_meters.call_count == 2
+    freezer.move_to(datetime(2026, 6, 15, 14, 0, 1, tzinfo=_ET))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert mock_api_with_meters.get_meters.call_count == 2
+
+
+async def test_reschedule_after_success_skips_the_rest_of_the_day(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """New poll times with slots left today still wait for tomorrow's first."""
+    _fix_offset(monkeypatch, timedelta(0))
+    freezer.move_to(datetime(2026, 6, 15, 10, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    reading = datetime(2026, 6, 14, 1, tzinfo=_ET)
+    _usage_by_serial(
+        mock_api_with_meters, {"123": {reading: {"energy": 1.0, "temperature": 70}}}
+    )
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert coordinator.next_poll_time == datetime(2026, 6, 16, 9, tzinfo=_ET)
+
+    # All three new slots are still ahead today.
+    _set_poll_times(hass, mock_config_entry, ["12:00", "16:00", "20:00"])
+    coordinator.async_reschedule()
+
+    assert coordinator.next_poll_time == datetime(2026, 6, 16, 12, tzinfo=_ET)
+    for hour in (12, 16, 20):
+        freezer.move_to(datetime(2026, 6, 15, hour, 0, 1, tzinfo=_ET))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert mock_api_with_meters.get_meters.call_count == 1
+
+
+async def test_reschedule_waits_for_running_poll(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+) -> None:
+    """Before the first poll ends there is no timer to move."""
+    mock_config_entry.add_to_hass(hass)
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    coordinator.async_reschedule()
+
+    assert coordinator.next_poll_time is None
+    assert coordinator._unsub_scheduled is None
+
+
 async def test_refresh_in_flight_at_shutdown_does_not_reschedule(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
@@ -1009,8 +1301,10 @@ async def test_refresh_in_flight_at_shutdown_does_not_reschedule(
     mock_config_entry.add_to_hass(hass)
     meters = mock_api_with_meters.get_meters.return_value
     gate = asyncio.Event()
+    started = asyncio.Event()
 
     async def _slow_meters() -> dict:
+        started.set()
         await gate.wait()
         return meters
 
@@ -1019,8 +1313,8 @@ async def test_refresh_in_flight_at_shutdown_does_not_reschedule(
 
     refresh = hass.async_create_task(coordinator.async_refresh())
     async with asyncio.timeout(1):
-        while coordinator.status != STATUS_FETCHING:
-            await asyncio.sleep(0)
+        await started.wait()
+    assert coordinator.status == STATUS_FETCHING
     await coordinator.async_shutdown()
     gate.set()
     await refresh
@@ -1195,7 +1489,8 @@ async def test_cost_unpriced_interval_omitted(
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
 ) -> None:
-    """An interval before the sensor's first known price gets no cost (head skip).
+    """
+    An interval before the sensor's first known price gets no cost (head skip).
 
     Prices never reach backward-in-time: carry-forward only heals gaps *after*
     a known price, so an interval preceding all price history is omitted.
@@ -1222,7 +1517,8 @@ async def test_cost_gap_carried_forward(
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
 ) -> None:
-    """An interval with no price of its own uses the most recent prior price.
+    """
+    An interval with no price of its own uses the most recent prior price.
 
     Covers the price sensor going quiet (e.g. HA downtime) while Duke kept
     metering: rates change irregularly, so the last known price still applies.
@@ -1327,7 +1623,7 @@ async def test_cost_gas_daily(
     assert coordinator.last_update_success is True
     _, statistics = _call_for(stats_store, "duke_energy:gas_456_energy_cost")
     assert len(statistics) == 1
-    # Cost is registered at noon (matching daily consumption), 2.5 CCF × $0.50.
+    # Cost is registered at noon (matching daily consumption), 2.5 CCF x $0.50.
     assert statistics[0]["start"] == reading + timedelta(hours=12)
     assert statistics[0]["state"] == pytest.approx(1.25)
     assert statistics[0]["sum"] == pytest.approx(1.25)
@@ -1384,7 +1680,8 @@ async def test_cost_backfill_mid_gap_uses_previous_price(
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
 ) -> None:
-    """A gap inside the price history carries the previous price forward.
+    """
+    A gap inside the price history carries the previous price forward.
 
     Guards against pricing a gap at the *earliest* price: after a rate change
     (0.10 -> 0.30), an unpriced hour must cost 0.30 (most recent prior), while
@@ -1547,7 +1844,8 @@ async def test_cost_catches_up_beyond_fetch_window(
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
 ) -> None:
-    """After an outage, usage past Duke's 30-day fetch window is still priced.
+    """
+    After an outage, usage past Duke's 30-day fetch window is still priced.
 
     Without a re-enable from the options flow, a gap after the last cost row
     is caught up in full, not cut back to the current bill cycle.
@@ -1624,7 +1922,7 @@ async def test_cost_rebuild_without_price_raises(
     await coordinator.async_refresh()
     await hass.async_block_till_done()
 
-    with pytest.raises(ValueError, match="sensor.price"):
+    with pytest.raises(ValueError, match=r"sensor\.price"):
         await coordinator.async_rebuild_costs()
 
 
@@ -1682,7 +1980,7 @@ def _set_cycle_start(api: AsyncMock, cycle_start: date) -> None:
     ]
     default = api.get_energy_usage.side_effect
 
-    def _dispatch(serial: str, interval: str, *args: object, **kwargs: object):
+    def _dispatch(serial: str, interval: str, *args: object, **kwargs: object) -> dict:
         if interval == "MONTHLY":
             return {"data": cycles, "missing": []}
         return default(serial, interval, *args, **kwargs)

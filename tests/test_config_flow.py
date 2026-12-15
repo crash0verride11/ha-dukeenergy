@@ -7,16 +7,17 @@ import base64
 import json
 import time
 from contextlib import contextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from yarl import URL
-
+import voluptuous_serialize
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import config_validation as cv
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+from yarl import URL
 
 # Importing the flow handler registers it in config_entries.HANDLERS["duke_energy"].
 from custom_components.duke_energy.config_flow import (
@@ -24,11 +25,18 @@ from custom_components.duke_energy.config_flow import (
     mask_email,
 )
 from custom_components.duke_energy.const import (
+    DEFAULT_POLL_TIMES,
     DOMAIN,
     MOBILE_REDIRECT_URI,
 )
 from custom_components.duke_energy.coordinator import MeterInfo
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from .conftest import run_inline
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
+
+    from homeassistant.core import HomeAssistant
 
 
 def _make_id_token(claims: dict[str, Any] | None = None) -> str:
@@ -86,7 +94,8 @@ def _callback_url(authorize_url: str, **query: str) -> str:
 def _make_flow(
     hass: HomeAssistant, source: str = config_entries.SOURCE_USER
 ) -> DukeEnergyOAuth2FlowHandler:
-    """Instantiate a flow handler with hass, handler, and context pre-filled.
+    """
+    Instantiate a flow handler with hass, handler, and context pre-filled.
 
     The flow manager normally sets ``flow.handler = domain`` when creating a
     flow via ``async_init``.  We set it manually here so that helper methods
@@ -148,7 +157,7 @@ async def test_oauth_create_entry(
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
 ) -> None:
-    """async_oauth_create_entry extracts user_id/email from id_token and creates entry."""
+    """async_oauth_create_entry takes user_id/email from the id_token and creates it."""
     flow = _make_flow(hass)
     result = await flow.async_oauth_create_entry(_make_oauth_data())
 
@@ -313,7 +322,7 @@ async def test_reauth_success(
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
 ) -> None:
-    """Reauth with matching account updates the entry and aborts with reauth_successful."""
+    """Reauth with the matching account updates the entry: reauth_successful."""
     existing = MockConfigEntry(
         domain=DOMAIN,
         unique_id="test-user-id",
@@ -486,6 +495,27 @@ async def test_manual_paste_rejects_missing_code(
     assert result["errors"] == {"base": "invalid_callback_url"}
 
 
+@pytest.mark.parametrize(
+    "url", ["https://www.duke-energy.com/home", "https://duke-energy.com/home"]
+)
+async def test_manual_paste_rejects_public_site(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+    mock_setup_entry: AsyncMock,
+    url: str,
+) -> None:
+    """Landing on Duke's public website is a rejected sign-in, not a bad paste."""
+    result = await _start_manual(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"callback_url": url}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "authorize_rejected"}
+
+
 async def test_reauth_manual_paste(
     recorder_mock: object,
     enable_custom_integrations: object,
@@ -534,14 +564,10 @@ async def test_reauth_manual_paste(
 
 
 @contextmanager
-def _patch_price_validation(*, has_lts: bool):
+def _patch_price_validation(*, has_lts: bool) -> Iterator[None]:
     """Patch the options flow's LTS lookup used by _entity_usable_for_price."""
     recorder = Mock()
-
-    async def _passthrough(func, *args, **kwargs):
-        return func(*args, **kwargs)
-
-    recorder.async_add_executor_job = AsyncMock(side_effect=_passthrough)
+    recorder.async_add_executor_job = AsyncMock(side_effect=run_inline)
     with (
         patch(
             "custom_components.duke_energy.config_flow.get_instance",
@@ -589,9 +615,22 @@ def _mock_unloaded(hass: HomeAssistant, entry: MockConfigEntry) -> None:
 _ELECTRIC_METER = {"123": MeterInfo("ELECTRIC", "src-1")}
 
 
-async def _menu_select(hass: HomeAssistant, flow_id: str, value: str) -> dict:
-    """Pick an option from the meter menu (init step)."""
-    return await hass.config_entries.options.async_configure(flow_id, {"meter": value})
+async def _menu_select(
+    hass: HomeAssistant,
+    flow_id: str,
+    value: str,
+    *,
+    poll_times: Sequence[str] = DEFAULT_POLL_TIMES,
+) -> dict:
+    """Submit the first form: the poll times and a meter (or Save)."""
+    fields = ("first_poll", "second_poll", "third_poll")
+    return await hass.config_entries.options.async_configure(
+        flow_id,
+        {
+            "poll_schedule": dict(zip(fields, poll_times, strict=True)),
+            "cost_tracking": {"meter": value},
+        },
+    )
 
 
 async def _configure_meter(hass: HomeAssistant, flow_id: str, user_input: dict) -> dict:
@@ -599,9 +638,15 @@ async def _configure_meter(hass: HomeAssistant, flow_id: str, user_input: dict) 
     return await hass.config_entries.options.async_configure(flow_id, user_input)
 
 
-async def _save(hass: HomeAssistant, flow_id: str, *, backfill: bool = False) -> dict:
-    """Pick Save from the menu and submit the save sub-step."""
-    result = await _menu_select(hass, flow_id, "save")
+async def _save(
+    hass: HomeAssistant,
+    flow_id: str,
+    *,
+    backfill: bool = False,
+    poll_times: Sequence[str] = DEFAULT_POLL_TIMES,
+) -> dict:
+    """Pick Save on the first form and submit the save sub-step."""
+    result = await _menu_select(hass, flow_id, "save", poll_times=poll_times)
     assert result["step_id"] == "save"
     return await hass.config_entries.options.async_configure(
         result["flow_id"], {"backfill_cost": backfill}
@@ -609,7 +654,8 @@ async def _save(hass: HomeAssistant, flow_id: str, *, backfill: bool = False) ->
 
 
 async def _finish_progress(hass: HomeAssistant, result: dict) -> dict:
-    """Let a rebuild's progress step finish and return the flow's next result.
+    """
+    Let a rebuild's progress step finish and return the flow's next result.
 
     The mocked rebuild completes before the progress step is shown, which also
     guards against a done task restarting the rebuild in a loop.
@@ -975,6 +1021,95 @@ async def test_options_flow_aborts_without_meters(
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "no_meters"
+
+
+def _shown_poll_times(result: dict) -> list[str]:
+    """Return the times the first form's poll schedule dropdowns show."""
+    fields = voluptuous_serialize.convert(
+        result["data_schema"], custom_serializer=cv.custom_serializer
+    )
+    poll_schedule = next(field for field in fields if field["name"] == "poll_schedule")
+    return [field["default"] for field in poll_schedule["schema"]]
+
+
+async def test_options_flow_saves_poll_times(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """Poll times are stored sorted and the next poll is re-armed."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert _shown_poll_times(result) == ["09:00", "14:00", "19:00"]
+    result = await _save(
+        hass, result["flow_id"], poll_times=["20:00", "06:00", "13:00"]
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options["poll_times"] == ["06:00", "13:00", "20:00"]
+    entry.runtime_data.async_reschedule.assert_called_once()
+
+
+async def test_options_flow_poll_times_kept_across_meter_edit(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """Times submitted with a meter pick are shown again on return."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _menu_select(
+        hass, result["flow_id"], "123", poll_times=["20:00", "06:00", "13:00"]
+    )
+    assert result["step_id"] == "meter"
+    result = await _configure_meter(hass, result["flow_id"], {"mode": "off"})
+
+    assert result["step_id"] == "init"
+    assert _shown_poll_times(result) == ["06:00", "13:00", "20:00"]
+
+
+@pytest.mark.parametrize(
+    "times",
+    [["06:00", "07:00", "12:00"], ["12:00", "06:00", "12:00"]],
+    ids=["too-close", "duplicate"],
+)
+async def test_options_flow_rejects_close_poll_times(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+    times: list[str],
+) -> None:
+    """Poll times under 2 hours apart are refused on the first form."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _menu_select(hass, result["flow_id"], "123", poll_times=times)
+
+    assert result["step_id"] == "init"
+    assert result["errors"] == {"base": "poll_times_too_close"}
+    # The form keeps the rejected picks so they can be corrected.
+    assert _shown_poll_times(result) == times
+
+
+async def test_options_flow_default_poll_times_not_stored(
+    recorder_mock: object,
+    enable_custom_integrations: object,
+    hass: HomeAssistant,
+) -> None:
+    """Going back to the default schedule drops the stored poll times."""
+    entry = _entry_with_meters(hass, _ELECTRIC_METER)
+    hass.config_entries.async_update_entry(
+        entry, options={"poll_times": ["06:00", "12:00", "18:00"]}
+    )
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert _shown_poll_times(result) == ["06:00", "12:00", "18:00"]
+    result = await _save(hass, result["flow_id"], poll_times=DEFAULT_POLL_TIMES)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert "poll_times" not in entry.options
 
 
 @pytest.mark.parametrize(
