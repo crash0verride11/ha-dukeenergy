@@ -14,7 +14,7 @@ The repo follows the standard GitHub/HACS layout: the integration lives under `c
 
 Duke Energy requires **two token exchanges** before any API call:
 
-1. **Auth0 → HA OAuth session** (`oauth.py` + `config_flow.py`): Uses `LocalOAuth2ImplementationWithPkce` with Duke Energy's Auth0 tenant (`login.duke-energy.com`), posing as the Duke mobile app (its client ID and iOS callback URL). The `id_token` expires in 30 minutes (much sooner than the `access_token`), so `oauth.py:_adjust_token_expiry` overrides the token's `expires_at` to match the `id_token`'s `exp` claim, ensuring HA refreshes before the id_token expires. A missing or unreadable id_token raises `InvalidIdTokenError` (a `ValueError`), which setup and polling turn into reauth and the sign-in flow into an `oauth_error` abort. At the code exchange the id_token must also carry the nonce of that sign-in's authorize request (`_check_nonce`; refreshed id_tokens don't include it, so refreshes aren't checked). Each sign-in flow creates one implementation instance, which holds its PKCE verifier and nonce; `__init__.py:async_setup` registers a separate instance once, which entries refresh with (`CONFIG_SCHEMA` is config-entry only).
+1. **Auth0 → HA OAuth session** (`oauth.py` + `config_flow.py`): Uses `LocalOAuth2ImplementationWithPkce` with Duke Energy's Auth0 tenant (`login.duke-energy.com`), posing as the Duke mobile app (its client ID and iOS callback URL). The `id_token` expires in 30 minutes (much sooner than the `access_token`), so `oauth.py:_adjust_token_expiry` overrides the token's `expires_at` to match the `id_token`'s `exp` claim, ensuring HA refreshes before the id_token expires. A missing or unreadable id_token raises `InvalidIdTokenError` (a `ConfigEntryAuthFailed`, so setup starts reauth without mapping it), which polling turns into reauth (`api.py`) and the sign-in flow into an `oauth_error` abort. At the code exchange the id_token must also carry the nonce of that sign-in's authorize request (`_check_nonce`; refreshed id_tokens don't include it, so refreshes aren't checked). Each sign-in flow creates one implementation instance, which holds its PKCE verifier and nonce; `__init__.py:async_setup` registers a separate instance once, which entries refresh with (`CONFIG_SCHEMA` is config-entry only).
 
 2. **Auth0 id_token → Duke Energy API token** (`aiodukeenergy_co/duke_auth.py:AbstractDukeEnergyAuth._exchange_for_duke_token`): Every API request to `api-v2.cma.duke-energy.app` requires a separate Duke Energy bearer token obtained by POSTing the Auth0 id_token to `/login/auth-token`. This token is cached in `AbstractDukeEnergyAuth`.
 
@@ -30,7 +30,7 @@ Reauth offers the same two paths.
 
 ### Setup
 
-`__init__.py:async_setup_entry` validates the token, then blocks only on `DukeEnergyCoordinator.async_discover_meters()` (one `get_meters()` call) so the sensor platform can create devices. The first refresh — potentially a 3-year backfill — runs as a background task, and the account **Status** sensor reports its progress. Token-refresh errors: a 4xx (other than 408/429) or an unusable id_token is an auth failure (reauth); a 5xx, 408, 429 or network error is `ConfigEntryNotReady` (retry). `oauth.py:is_rejected_refresh` holds that rule for both setup and polling (`api.py`, where a rejected refresh raises `DukeEnergyAuthError`).
+`__init__.py:async_setup_entry` validates the token, then blocks only on `DukeEnergyCoordinator.async_discover_meters()` (one `get_meters()` call) so the sensor platform can create devices. The first refresh — potentially a 3-year backfill — runs as a background task, and the account **Status** sensor reports its progress. Token-refresh errors are sorted by HA's OAuth2 helper (2026.10+): a 4xx other than 429 raises `OAuth2TokenRequestReauthError` (a `ConfigEntryAuthFailed`; the helper also starts reauth itself), and a 429, 5xx or network error raises a `ConfigEntryNotReady` subclass (retry). Setup lets them propagate and maps only a bare `TimeoutError`, which HA leaves alone. In polling, `api.py:DukeEnergyAuth.async_get_id_token` turns a rejected refresh or an unusable id_token into `DukeEnergyAuthError`. That translation is load-bearing: HA's errors are also `ClientResponseError`s, and the history walk would read a rejected refresh's 4xx as the end of history and record a partial backfill.
 
 `__init__.py:async_remove_config_entry_device` lets the user delete a meter or account device that the coordinator no longer reports (a meter swap, a closed account). It refuses devices still in use and every device while the entry isn't loaded; statistics are kept. Stale devices are deliberately not removed automatically at setup: one partial meter list from Duke would delete devices along with the user's entity settings.
 
@@ -107,7 +107,10 @@ Or without a project venv (ephemeral):
 PYTHONPATH=. uvx --python 3.14 --with "pytest-homeassistant-custom-component>=0.13.375" --with "freezegun>=1.5" --with "PyJWT>=2.8" --with "aiodukeenergy-co==1.5.5" pytest tests/
 ```
 
+Tests run against HA 2026.10.4, the HA pinned by the last `pytest-homeassistant-custom-component` release (0.13.375), on Python 3.14.
+
 Key fixtures (`tests/conftest.py`):
+- `cancel_poll_timers` (autouse) — cancels the poll timers coordinators leave pending when a test ends, which the plugin otherwise fails as lingering timers (most tests never load the entry, so no unload cancels them).
 - `stats_store` — an in-memory stand-in for the recorder's statistics tables. It records inserts and answers `get_last_statistics` / `statistics_during_period`, so tests exercise the real read-modify-write flow; `seed()` preloads rows. Prefer it over `mock_recorder`, which only patches the recorder calls. It does not emulate period bucketing (rows come back at their stored start), so behavior that depends on how the recorder regroups periods needs `recorder_mock` and the real statistics API (see `test_gas_baseline_kept_when_home_timezone_is_east_of_eastern`). The real recorder rejects statistic IDs containing `-`, such as the fixtures' `src-2`; give such tests a numeric `srcAcctId`.
 - `mock_api`, `mock_api_with_meters` (electric `123`, account `src-1`), `mock_api_with_gas_meter` (gas `456`, account `src-2`) — the mocked `DukeEnergy` client. MONTHLY `get_energy_usage` calls are always answered with billing cycles; override the HOURLY/DAILY data via `return_value` or a per-serial `side_effect`.
 
@@ -118,6 +121,8 @@ Key mocking notes:
 - `auto_enable_custom_integrations` is not autouse, so tests that use `recorder_mock` can have the recorder set up before `hass`. Tests that load the integration must request it (or `enable_custom_integrations`) explicitly. So must tests that create devices for the entry: otherwise HA resolves `duke_energy` to the core integration still bundled in the installed HA, whose import fails in a background job and breaks later tests with "Event loop is closed".
 
 ## Key constraints
+
+- Minimum Home Assistant is 2026.10.0 (`hacs.json`), which needs Python 3.14.2. The OAuth2 error handling above depends on 2026.10.
 
 - All service areas are `America/New_York`. If Duke Energy ever expands, timezone detection by service address would be needed.
 - Duke Energy hourly data is available up to ~3 years back; `_async_get_energy_usage` fetches in 30-day windows walking backward.

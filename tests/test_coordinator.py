@@ -1006,6 +1006,34 @@ async def test_history_outage_fails_poll_without_partial_import(
     assert coordinator.next_poll_time is not None
 
 
+async def test_history_rejected_token_starts_reauth_without_partial_import(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """
+    A token rejected mid-backfill is an auth failure, not the end of history.
+
+    api.py turns a rejected OAuth refresh into this error; arriving as the 4xx
+    it also is, it would end the walk and record a partial import.
+    """
+    freezer.move_to(datetime(2026, 6, 15, 6, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    _fail_second_history_request(
+        mock_api_with_meters, DukeEnergyAuthError("OAuth refresh was rejected")
+    )
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    # The error that starts reauth (see test_auth_error_starts_reauth).
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+    await hass.async_block_till_done()
+
+    assert _CONSUMPTION_ID not in stats_store.data
+
+
 @pytest.mark.parametrize(
     ("now", "reading_day", "expected_day"),
     [
