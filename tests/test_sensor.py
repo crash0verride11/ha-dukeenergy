@@ -24,7 +24,7 @@ from custom_components.duke_energy.sensor import _as_date, _as_float, _as_senten
 if TYPE_CHECKING:
     from freezegun.api import FrozenDateTimeFactory
     from homeassistant.core import HomeAssistant
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from pytest_homeassistant.common import MockConfigEntry
 
     from .conftest import StatsStore
 
@@ -76,7 +76,6 @@ async def test_devices_and_diagnostic_sensors(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """Account device owns Last updated; meter device owns Last changed."""
     mock_config_entry.add_to_hass(hass)
@@ -121,7 +120,6 @@ async def test_summary_sensor_values(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """Usage sensors carry the meter totals; cost sensors the account bills."""
     mock_config_entry.add_to_hass(hass)
@@ -158,7 +156,6 @@ async def test_billing_payment_sensors(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """Balance, due date, and (sentence-cased) status appear on the account."""
     mock_config_entry.add_to_hass(hass)
@@ -199,7 +196,6 @@ async def test_billing_failure_keeps_poll_working(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """A failing billing call leaves its sensors unknown but the poll succeeds."""
     mock_api_with_meters.get_billing_payment_info.side_effect = ClientError
@@ -222,7 +218,6 @@ async def test_gas_usage_sensor_units(
     mock_config_entry: MockConfigEntry,
     mock_api_with_gas_meter: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """Gas meters report bill-cycle usage in CCF with the gas device class."""
     mock_config_entry.add_to_hass(hass)
@@ -242,7 +237,6 @@ async def test_billing_cycles_fetched_once_per_account(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """Two meters on one account share a single cycle lookup and start date."""
     electric = mock_api_with_meters.get_meters.return_value["123"]
@@ -286,7 +280,6 @@ async def test_billing_cycle_failure_without_cache(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """
     With no derivable or cached cycle start, this-cycle usage is unknown.
@@ -316,7 +309,6 @@ async def test_billing_cycle_rollover_day_keeps_ended_cycle(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
     freezer: FrozenDateTimeFactory,
 ) -> None:
     """The day after a cycle ends, that cycle's start is still sent."""
@@ -337,7 +329,6 @@ async def test_billing_cycle_cached_start_reused(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
     freezer: FrozenDateTimeFactory,
 ) -> None:
     """A graph failure mid-cycle reuses the previously derived cycle start."""
@@ -366,7 +357,6 @@ async def test_billing_cycle_stale_cache_rejected(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
     freezer: FrozenDateTimeFactory,
 ) -> None:
     """A cached cycle start past a cycle's length is not reused."""
@@ -397,7 +387,6 @@ async def test_summary_failure_keeps_poll_working(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """A failing summary endpoint leaves usage/cost unknown but stats still ingest."""
     mock_api_with_meters.get_monthly_usage.side_effect = ClientError
@@ -420,7 +409,6 @@ async def test_last_meter_change_unknown_without_new_data(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """A poll that adds no statistics sets last_duke_poll but not last_meter_change."""
     mock_api_with_meters.get_energy_usage.return_value = {"data": {}, "missing": []}
@@ -440,7 +428,6 @@ async def test_last_meter_change_ignores_catch_up_only_data(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """
     Historical rows without yesterday's data must not touch last_meter_change.
@@ -477,7 +464,6 @@ async def test_last_meter_change_restored_across_reload(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """last_meter_change survives a reload whose poll adds no new statistics."""
     mock_config_entry.add_to_hass(hass)
@@ -507,7 +493,6 @@ async def test_diagnostic_sensors_stay_available_on_failed_poll(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """A failed refresh must not flip the diagnostic sensors to unavailable."""
     mock_config_entry.add_to_hass(hass)
@@ -533,7 +518,6 @@ async def test_status_sensor_lifecycle(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """Status walks recording -> complete, and flips to failed on an error."""
     # Capture the SynchronizeTask instead of resolving it, holding the
@@ -575,7 +559,6 @@ async def test_failed_first_backfill_shows_failed_status(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """Setup survives a failed first backfill, and Status reports it."""
     mock_api_with_meters.get_energy_usage.side_effect = TimeoutError
@@ -595,7 +578,6 @@ async def test_unload_entry(
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
     stats_store: StatsStore,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """Unloading the entry unloads the sensor platform cleanly."""
     mock_config_entry.add_to_hass(hass)

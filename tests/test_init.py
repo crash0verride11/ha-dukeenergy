@@ -19,7 +19,7 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.duke_energy import (
     async_migrate_entry,
@@ -60,7 +60,6 @@ async def test_setup_entry(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
     mock_recorder: object,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """async_setup_entry wires auth → client → coordinator and returns True."""
     mock_config_entry.add_to_hass(hass)
@@ -416,7 +415,6 @@ def _register_device(
 async def test_remove_device_only_when_duke_no_longer_reports_it(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
-    enable_custom_integrations: None,
     identifier: str,
     removable: bool,
 ) -> None:
@@ -438,7 +436,6 @@ async def test_remove_device_only_when_duke_no_longer_reports_it(
 async def test_remove_device_refused_while_not_loaded(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
-    enable_custom_integrations: None,
 ) -> None:
     """With the entry not loaded the current meters are unknown: keep devices."""
     mock_config_entry.add_to_hass(hass)

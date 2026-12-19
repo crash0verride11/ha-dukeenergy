@@ -95,7 +95,7 @@ uvx ruff format custom_components/ tests/
 
 ### Testing
 
-Tests live in `tests/` and use `pytest-homeassistant-custom-component` for HA fixtures (`hass`, `recorder_mock`, `MockConfigEntry`, etc.).
+Tests live in `tests/` and use `pytest-homeassistant` (published from HA core; helpers import from `pytest_homeassistant`) for HA fixtures (`hass`, `recorder_mock`, `MockConfigEntry`, etc.). It replaced the discontinued `pytest-homeassistant-custom-component`; never install both.
 
 ```bash
 uv run pytest tests/
@@ -104,10 +104,10 @@ uv run pytest tests/
 Or without a project venv (ephemeral):
 
 ```bash
-PYTHONPATH=. uvx --python 3.14 --with "pytest-homeassistant-custom-component>=0.13.375" --with "freezegun>=1.5" --with "PyJWT>=2.8" --with "aiodukeenergy-co==1.5.5" pytest tests/
+uvx --python 3.14 --with "pytest-homeassistant==2026.12.2" --with "freezegun>=1.5" --with "PyJWT>=2.8" --with "aiodukeenergy-co==1.5.5" pytest tests/
 ```
 
-Tests run against HA 2026.10.4, the HA pinned by the last `pytest-homeassistant-custom-component` release (0.13.375), on Python 3.14.
+Each `pytest-homeassistant` release pins the HA release of the same version, so the dev group's pin chooses the HA the tests run against (bump it and this command together). Its releases start at 2026.11, so tests run on a newer HA than the 2026.10 minimum.
 
 Key fixtures (`tests/conftest.py`):
 - `cancel_poll_timers` (autouse) — cancels the poll timers coordinators leave pending when a test ends, which the plugin otherwise fails as lingering timers (most tests never load the entry, so no unload cancels them).
@@ -118,7 +118,7 @@ Key mocking notes:
 - `aiodukeenergy_co.DukeEnergy` is instantiated in `__init__.py:async_setup_entry` — mock it at `custom_components.duke_energy.DukeEnergy`.
 - `OAuth2Session.async_ensure_token_valid` must be patched to avoid real token refresh in tests.
 - The `mock_config_entry` fixture does **not** call `add_to_hass` — tests do this themselves.
-- `auto_enable_custom_integrations` is not autouse, so tests that use `recorder_mock` can have the recorder set up before `hass`. Tests that load the integration must request it (or `enable_custom_integrations`) explicitly. So must tests that create devices for the entry: otherwise HA resolves `duke_energy` to the core integration still bundled in the installed HA, whose import fails in a background job and breaks later tests with "Event loop is closed".
+- The `hass` fixture loads custom integrations by default, so tests don't request `enable_custom_integrations`.
 
 ## Key constraints
 

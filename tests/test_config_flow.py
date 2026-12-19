@@ -16,7 +16,7 @@ from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_validation as cv
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 from yarl import URL
 
 # Importing the flow handler registers it in config_entries.HANDLERS["duke_energy"].
@@ -241,7 +241,6 @@ async def test_oauth_create_entry_ignores_non_string_email(
 
 async def test_unusable_id_token_from_exchange_aborts(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """A token response without an id_token aborts instead of 'Unknown error'."""
@@ -277,7 +276,6 @@ async def test_unusable_id_token_from_exchange_aborts(
 
 async def test_abort_if_already_configured(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
 ) -> None:
@@ -318,7 +316,6 @@ async def test_abort_if_already_configured(
 
 async def test_reauth_success(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
 ) -> None:
@@ -390,7 +387,6 @@ async def _start_manual(hass: HomeAssistant) -> dict:
 
 async def test_manual_paste_creates_entry(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
 ) -> None:
@@ -418,7 +414,6 @@ async def test_manual_paste_creates_entry(
 
 async def test_manual_reuses_authorize_url_after_error(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
 ) -> None:
@@ -436,7 +431,6 @@ async def test_manual_reuses_authorize_url_after_error(
 
 async def test_manual_paste_rejects_authorization_error(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
 ) -> None:
@@ -455,7 +449,6 @@ async def test_manual_paste_rejects_authorization_error(
 
 async def test_manual_paste_rejects_wrong_state(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
 ) -> None:
@@ -479,7 +472,6 @@ async def test_manual_paste_rejects_wrong_state(
 
 async def test_manual_paste_rejects_missing_code(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
 ) -> None:
@@ -500,7 +492,6 @@ async def test_manual_paste_rejects_missing_code(
 )
 async def test_manual_paste_rejects_public_site(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
     url: str,
@@ -518,7 +509,6 @@ async def test_manual_paste_rejects_public_site(
 
 async def test_reauth_manual_paste(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
 ) -> None:
@@ -668,7 +658,6 @@ async def _finish_progress(hass: HomeAssistant, result: dict) -> dict:
 
 async def test_options_flow_saves_sensor_mode(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """Sensor mode with a usable price entity stores structured cost_meters."""
@@ -699,7 +688,6 @@ async def test_options_flow_saves_sensor_mode(
 
 async def test_options_flow_saves_static_mode(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """Static mode stores the fixed rate; no price entity required."""
@@ -723,7 +711,6 @@ async def test_options_flow_saves_static_mode(
 
 async def test_options_flow_off_mode(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """Off mode records an explicit disable for the meter."""
@@ -740,7 +727,6 @@ async def test_options_flow_off_mode(
 
 async def test_options_flow_sensor_mode_rejects_unusable_entity(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """Sensor mode with an unusable entity re-shows the meter form with an error."""
@@ -762,7 +748,6 @@ async def test_options_flow_sensor_mode_rejects_unusable_entity(
 
 async def test_options_flow_sensor_mode_requires_entity(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """Sensor mode with no entity selected errors rather than saving."""
@@ -778,7 +763,6 @@ async def test_options_flow_sensor_mode_requires_entity(
 
 async def test_options_flow_static_mode_requires_positive_price(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """Static mode rejects a non-positive rate."""
@@ -796,7 +780,6 @@ async def test_options_flow_static_mode_requires_positive_price(
 
 async def test_options_flow_state_only_entity_allowed(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """A sensor with no LTS but a numeric current state is accepted."""
@@ -821,7 +804,6 @@ async def test_options_flow_state_only_entity_allowed(
 
 async def test_options_flow_backfill_rebuilds_costs(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """Backfill saves the settings, rebuilds in place, and needs no reload."""
@@ -853,7 +835,6 @@ async def test_options_flow_backfill_rebuilds_costs(
 
 async def test_options_flow_backfill_failure_reported(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """A failed rebuild returns to the save step with an error; retry works."""
@@ -892,7 +873,6 @@ async def test_options_flow_backfill_failure_reported(
 
 async def test_options_flow_backfill_cancelled_by_unload(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """An unload cancels the rebuild; a retry waits for the entry to load."""
@@ -941,7 +921,6 @@ async def test_options_flow_backfill_cancelled_by_unload(
 
 async def test_options_flow_save_while_not_loaded(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """Saving without backfill while unloaded keeps the settings for setup."""
@@ -963,7 +942,6 @@ async def test_options_flow_save_while_not_loaded(
 
 async def test_options_flow_aborts_while_not_loaded(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """An entry that is not loaded has no meters to list: abort."""
@@ -978,7 +956,6 @@ async def test_options_flow_aborts_while_not_loaded(
 
 async def test_options_flow_records_reenabled_meter(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """Turning a meter back on is recorded; changing a tracked meter is not."""
@@ -1011,7 +988,6 @@ async def test_options_flow_records_reenabled_meter(
 
 async def test_options_flow_aborts_without_meters(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """An account with no supported meters has nothing to price: abort."""
@@ -1034,7 +1010,6 @@ def _shown_poll_times(result: dict) -> list[str]:
 
 async def test_options_flow_saves_poll_times(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """Poll times are stored sorted and the next poll is re-armed."""
@@ -1053,7 +1028,6 @@ async def test_options_flow_saves_poll_times(
 
 async def test_options_flow_poll_times_kept_across_meter_edit(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """Times submitted with a meter pick are shown again on return."""
@@ -1077,7 +1051,6 @@ async def test_options_flow_poll_times_kept_across_meter_edit(
 )
 async def test_options_flow_rejects_close_poll_times(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
     times: list[str],
 ) -> None:
@@ -1095,7 +1068,6 @@ async def test_options_flow_rejects_close_poll_times(
 
 async def test_options_flow_default_poll_times_not_stored(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
 ) -> None:
     """Going back to the default schedule drops the stored poll times."""
@@ -1118,7 +1090,6 @@ async def test_options_flow_default_poll_times_not_stored(
 )
 async def test_options_flow_price_unit_follows_service_type(
     recorder_mock: object,
-    enable_custom_integrations: object,
     hass: HomeAssistant,
     service_type: str,
     unit: str,

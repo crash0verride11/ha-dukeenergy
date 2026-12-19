@@ -11,7 +11,7 @@ from unittest.mock import DEFAULT, AsyncMock, Mock, patch
 
 import pytest
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.duke_energy import coordinator as coordinator_module
 from custom_components.duke_energy.const import DOMAIN
@@ -86,18 +86,6 @@ def _make_id_token(
         .decode()
     )
     return f"{header}.{payload}.fakesig"
-
-
-@pytest.fixture
-def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
-    """
-    Allow custom components to be loaded.
-
-    Not autouse: tests that also need ``recorder_mock`` must let the recorder set
-    up before ``hass``, which an autouse hass-dependent fixture would prevent.
-    Tests that load the integration request this (or ``enable_custom_integrations``)
-    explicitly.
-    """
 
 
 @pytest.fixture

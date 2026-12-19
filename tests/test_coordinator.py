@@ -25,11 +25,11 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
-from pytest_homeassistant_custom_component.common import (
+from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
-from pytest_homeassistant_custom_component.components.recorder.common import (
+from pytest_homeassistant.components.recorder.common import (
     async_wait_recording_done,
 )
 
@@ -194,7 +194,6 @@ async def test_blocked_request_fails_poll_without_reauth(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """An edge/WAF refusal is a failed poll, not an auth failure: no reauth."""
     mock_config_entry.add_to_hass(hass)
@@ -281,7 +280,6 @@ async def test_auth_error_starts_reauth(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """A rejected token is still an auth failure and starts the reauth flow."""
     mock_config_entry.add_to_hass(hass)
