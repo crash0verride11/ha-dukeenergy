@@ -65,7 +65,7 @@ Configured per meter in the options flow (`config_flow.py:DukeEnergyOptionsFlow`
 External PyPI dependency (import name `aiodukeenergy_co`; dev source at `../aiodukeenergy`). Key modules:
 - `dukeenergy.py` — `DukeEnergy` API client: `get_accounts()`, `get_meters()`, `get_energy_usage()`, `get_monthly_usage()`, `get_billing_payment_info()`, `get_invoices()`. Accounts and meters are cached in-memory; pass `fresh=True` to bypass.
 - `duke_auth.py` — Abstract/concrete auth classes. The `AbstractDukeEnergyAuth.request()` method auto-injects the DE bearer token.
-- `exceptions.py` — `DukeEnergyAuthError` (rejected token → reauth) and `DukeEnergyBlockedError` (CDN/WAF refusal before reaching Duke's API, including, since 1.5.2, a success status with a non-JSON body → failed poll, retried at the next slot, no reauth; on the optional bill-cycle and billing calls it is only logged and the previous values kept). The coordinator maps them in `_translate_auth_errors`; in the history walk, `_async_fetch_history_window` reports a blocked request like any other failed history request, naming the meter and window.
+- `exceptions.py` — `DukeEnergyAuthError` (rejected token → reauth) and `DukeEnergyBlockedError` (CDN/WAF refusal before reaching Duke's API, including, since 1.5.2, a success status with a non-JSON body → failed poll, retried at the next slot, no reauth; on the optional bill-cycle and billing calls it is only logged and the previous values kept). The coordinator maps them in `_translate_auth_errors`; in the history walk, `_async_fetch_history_window` reports a blocked request like any other failed history request, naming the meter and window. Since 1.5.5 the Duke token exchange raises `aiohttp.ClientResponseError` instead for a 408, 429, 502, 503 or 504, or a 500 saying login is disabled: setup retries and the poll fails without reauth. Any other JSON 500 is still a `DukeEnergyAuthError`, because Duke answers a bad id_token with the same generic 500.
 - `auth0.py` — Standalone Auth0 PKCE client for non-HA contexts.
 
 ### Statistic details
@@ -104,7 +104,7 @@ uv run pytest tests/
 Or without a project venv (ephemeral):
 
 ```bash
-PYTHONPATH=. uvx --with "pytest-homeassistant-custom-component>=0.13.0" --with "freezegun>=1.5" --with "PyJWT>=2.8" --with "aiodukeenergy-co==1.5.4" pytest tests/
+PYTHONPATH=. uvx --with "pytest-homeassistant-custom-component>=0.13.0" --with "freezegun>=1.5" --with "PyJWT>=2.8" --with "aiodukeenergy-co==1.5.5" pytest tests/
 ```
 
 Key fixtures (`tests/conftest.py`):
