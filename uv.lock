@@ -101,7 +101,7 @@ wheels = [
 
 [[package]]
 name = "aiodukeenergy-co"
-version = "1.5.4"
+version = "1.5.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp", version = "3.11.16", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13.2'" },
@@ -113,9 +113,9 @@ dependencies = [
     { name = "yarl", version = "1.22.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13.2' and python_full_version < '3.14.2'" },
     { name = "yarl", version = "1.23.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14.2'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/08/27/04fc9d6b1e4c16a8c9d34054a0517a5ec0a406c037a4b2de5f309eb3a40a/aiodukeenergy_co-1.5.4.tar.gz", hash = "sha256:6ceefc0d2be51083cb4648f2b127122c8725ed8eccaf343d536a92a4cd2f8ab5", size = 25003, upload-time = "2026-12-15T01:18:59.318Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bc/19/141edf2e54531a3353b6ee8f21a41a90d4343a58338fa3f08927683ed4ec/aiodukeenergy_co-1.5.5.tar.gz", hash = "sha256:796fc2ae39c20416c48edf29203203f7fff834649a3cd6e8227ac785d42a718e", size = 25614, upload-time = "2026-12-17T19:43:15.627Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/21/6e/104a7fe149f1b54ce376fa51e22012c52540d683b771f21979559e3b2f59/aiodukeenergy_co-1.5.4-py3-none-any.whl", hash = "sha256:2586af4ed53248bcb34d8912663c133b8efc4b77c3164573b5862eb490b3ff0b", size = 24598, upload-time = "2026-12-15T01:18:57.935Z" },
+    { url = "https://files.pythonhosted.org/packages/54/98/104c474ea7e83c2159d886ff2e783086ee436ac8b6b42a9460d01f0ede24/aiodukeenergy_co-1.5.5-py3-none-any.whl", hash = "sha256:e0355f7e288f6cd4f2c1cc77c472ce770f0dbc17a011c178b78b45b45eec109c", size = 25243, upload-time = "2026-12-17T19:43:14.536Z" },
 ]
 
 [[package]]
@@ -1755,7 +1755,7 @@ dev = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "aiodukeenergy-co", specifier = "==1.5.4" },
+    { name = "aiodukeenergy-co", specifier = "==1.5.5" },
     { name = "freezegun", specifier = ">=1.5" },
     { name = "pyjwt", specifier = ">=2.8" },
     { name = "pytest", specifier = ">=8.3" },
