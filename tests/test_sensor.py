@@ -84,10 +84,12 @@ async def test_devices_and_diagnostic_sensors(
 
     registry = er.async_get(hass)
     device_registry = dr.async_get(hass)
-    account_device = device_registry.async_get_device(
-        identifiers={(DOMAIN, "account_src-1")}
+    account_device = device_registry.async_get_device_by_identifier(
+        (DOMAIN, "account_src-1"), mock_config_entry.entry_id
     )
-    meter_device = device_registry.async_get_device(identifiers={(DOMAIN, "123")})
+    meter_device = device_registry.async_get_device_by_identifier(
+        (DOMAIN, "123"), mock_config_entry.entry_id
+    )
     assert account_device is not None
     assert account_device.name == "Duke Energy Account acct-1"
     assert meter_device is not None

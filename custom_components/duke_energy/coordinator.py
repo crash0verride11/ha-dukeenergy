@@ -5,14 +5,13 @@ import hashlib
 import itertools
 import logging
 from bisect import bisect_right
-from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from functools import partial
 from http import HTTPStatus
 from math import isfinite
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from zoneinfo import ZoneInfo
 
 from aiodukeenergy_co import DukeEnergy, DukeEnergyAuthError, DukeEnergyBlockedError
@@ -59,6 +58,9 @@ from .const import (
     GraphPeriod,
     ReadingInterval,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator, Mapping
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -205,7 +207,7 @@ class _MeterSeries:
     name_prefix: str
 
     @classmethod
-    def for_meter(cls, service_type: str, serial_number: str) -> "_MeterSeries":
+    def for_meter(cls, service_type: str, serial_number: str) -> _MeterSeries:
         """Return the series names for a meter of the given service type."""
         base = f"{DOMAIN}:{service_type.lower()}_{serial_number}"
         return cls(

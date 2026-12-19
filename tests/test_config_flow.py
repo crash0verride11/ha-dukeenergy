@@ -10,8 +10,8 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock, patch
 
+import probatio
 import pytest
-import voluptuous_serialize
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
@@ -1025,7 +1025,7 @@ async def test_options_flow_aborts_without_meters(
 
 def _shown_poll_times(result: dict) -> list[str]:
     """Return the times the first form's poll schedule dropdowns show."""
-    fields = voluptuous_serialize.convert(
+    fields = probatio.to_field_list(
         result["data_schema"], custom_serializer=cv.custom_serializer
     )
     poll_schedule = next(field for field in fields if field["name"] == "poll_schedule")

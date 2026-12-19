@@ -13,6 +13,7 @@ import pytest
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.duke_energy import coordinator as coordinator_module
 from custom_components.duke_energy.const import DOMAIN
 
 if TYPE_CHECKING:
@@ -27,6 +28,31 @@ async def run_inline[T](func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     module-level patches on the statistics helpers in effect.
     """
     return func(*args, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def cancel_poll_timers() -> Generator[None]:
+    """
+    Cancel the coordinator's poll timers left pending when a test ends.
+
+    Most tests drive a coordinator whose entry is never loaded, so no unload
+    cancels the next poll it schedules, and the plugin fails the test for the
+    lingering timer. Autouse fixtures from conftest tear down after the test's
+    own (hass included) but before the plugin's cleanup check.
+    """
+    unsubs: list[Callable[[], None]] = []
+    track = coordinator_module.async_track_point_in_time
+
+    def tracked(*args: Any, **kwargs: Any) -> Callable[[], None]:
+        unsub = track(*args, **kwargs)
+        unsubs.append(unsub)
+        return unsub
+
+    with patch.object(coordinator_module, "async_track_point_in_time", tracked):
+        yield
+    # Cancelling a timer that already fired or was cancelled does nothing.
+    for unsub in unsubs:
+        unsub()
 
 
 def _make_id_token(
