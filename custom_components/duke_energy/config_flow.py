@@ -273,7 +273,7 @@ class DukeEnergyOAuth2FlowHandler(
         try:
             id_token = data["token"]["id_token"]
             claims = jwt.decode(id_token, options={"verify_signature": False})
-        except (KeyError, jwt.PyJWTError):
+        except KeyError, jwt.PyJWTError:
             _LOGGER.exception("Failed to decode ID token")
             return self.async_abort(reason="oauth_error")
 
@@ -682,6 +682,6 @@ class DukeEnergyOptionsFlow(OptionsFlow):
             return False
         try:
             price = float(state.state)
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             return False
         return isfinite(price)

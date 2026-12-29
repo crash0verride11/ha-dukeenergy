@@ -56,7 +56,7 @@ def _as_float(value: Any) -> float | None:
     """Coerce a billing field to a float, or None."""
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -64,7 +64,7 @@ def _as_date(value: Any) -> date | None:
     """Parse an ISO date string (e.g. dueDate), or None."""
     try:
         return date.fromisoformat(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 

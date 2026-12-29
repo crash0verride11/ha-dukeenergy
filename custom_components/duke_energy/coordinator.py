@@ -142,7 +142,7 @@ def poll_times_option(options: Mapping[str, Any]) -> tuple[str, ...]:
         return DEFAULT_POLL_TIMES
     try:
         parse_poll_times(stored)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         # Only a hand-edited entry can get here: the options flow validates
         # what it saves.
         _LOGGER.warning(
@@ -267,7 +267,7 @@ def _summary_value(summary: dict[str, Any], period: str, key: str) -> float | No
     value = (summary.get(period) or {}).get(key)
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -1458,7 +1458,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             return None
         try:
             price = float(state.state)
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             return None
         # "inf" and "nan" parse cleanly but would poison every cost stat
         # derived from them.
