@@ -107,7 +107,7 @@ def mock_config_entry() -> MockConfigEntry:
         unique_id="test-user-id",
         title="te•••@ex•••.com",
         version=2,
-        minor_version=2,
+        minor_version=3,
         data={
             "auth_implementation": DOMAIN,
             "token": {

@@ -285,7 +285,7 @@ async def test_abort_if_already_configured(
         unique_id="test-user-id",
         title="te•••@ex•••.com",
         version=2,
-        minor_version=2,
+        minor_version=3,
         data=_make_oauth_data(),
     )
     existing.add_to_hass(hass)
@@ -325,7 +325,7 @@ async def test_reauth_success(
         unique_id="test-user-id",
         title="te•••@ex•••.com",
         version=2,
-        minor_version=2,
+        minor_version=3,
         data=_make_oauth_data(),
     )
     existing.add_to_hass(hass)
@@ -518,7 +518,7 @@ async def test_reauth_manual_paste(
         unique_id="test-user-id",
         title="te•••@ex•••.com",
         version=2,
-        minor_version=2,
+        minor_version=3,
         data=_make_oauth_data(),
     )
     existing.add_to_hass(hass)
@@ -578,7 +578,7 @@ def _entry_with_meters(hass: HomeAssistant, meters: dict) -> MockConfigEntry:
         unique_id="test-user-id",
         title="te•••@ex•••.com",
         version=2,
-        minor_version=2,
+        minor_version=3,
         data=_make_oauth_data(),
         state=ConfigEntryState.LOADED,
     )
@@ -613,7 +613,7 @@ async def _menu_select(
     poll_times: Sequence[str] = DEFAULT_POLL_TIMES,
 ) -> dict:
     """Submit the first form: the poll times and a meter (or Save)."""
-    fields = ("first_poll", "second_poll", "third_poll")
+    fields = ("first_poll", "second_poll")
     return await hass.config_entries.options.async_configure(
         flow_id,
         {
@@ -1016,13 +1016,11 @@ async def test_options_flow_saves_poll_times(
     entry = _entry_with_meters(hass, _ELECTRIC_METER)
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert _shown_poll_times(result) == ["09:00", "14:00", "19:00"]
-    result = await _save(
-        hass, result["flow_id"], poll_times=["20:00", "06:00", "13:00"]
-    )
+    assert _shown_poll_times(result) == ["09:00", "14:00"]
+    result = await _save(hass, result["flow_id"], poll_times=["13:00", "06:00"])
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options["poll_times"] == ["06:00", "13:00", "20:00"]
+    assert entry.options["poll_times"] == ["06:00", "13:00"]
     entry.runtime_data.async_reschedule.assert_called_once()
 
 
@@ -1035,18 +1033,18 @@ async def test_options_flow_poll_times_kept_across_meter_edit(
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await _menu_select(
-        hass, result["flow_id"], "123", poll_times=["20:00", "06:00", "13:00"]
+        hass, result["flow_id"], "123", poll_times=["13:00", "06:00"]
     )
     assert result["step_id"] == "meter"
     result = await _configure_meter(hass, result["flow_id"], {"mode": "off"})
 
     assert result["step_id"] == "init"
-    assert _shown_poll_times(result) == ["06:00", "13:00", "20:00"]
+    assert _shown_poll_times(result) == ["06:00", "13:00"]
 
 
 @pytest.mark.parametrize(
     "times",
-    [["06:00", "07:00", "12:00"], ["12:00", "06:00", "12:00"]],
+    [["06:00", "07:00"], ["12:00", "12:00"]],
     ids=["too-close", "duplicate"],
 )
 async def test_options_flow_rejects_close_poll_times(
@@ -1073,11 +1071,11 @@ async def test_options_flow_default_poll_times_not_stored(
     """Going back to the default schedule drops the stored poll times."""
     entry = _entry_with_meters(hass, _ELECTRIC_METER)
     hass.config_entries.async_update_entry(
-        entry, options={"poll_times": ["06:00", "12:00", "18:00"]}
+        entry, options={"poll_times": ["06:00", "12:00"]}
     )
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert _shown_poll_times(result) == ["06:00", "12:00", "18:00"]
+    assert _shown_poll_times(result) == ["06:00", "12:00"]
     result = await _save(hass, result["flow_id"], poll_times=DEFAULT_POLL_TIMES)
 
     assert result["type"] is FlowResultType.CREATE_ENTRY

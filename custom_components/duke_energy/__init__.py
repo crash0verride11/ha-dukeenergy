@@ -18,7 +18,7 @@ from homeassistant.helpers import device_registry as dr
 
 from .api import DukeEnergyAuth
 from .config_flow import mask_email
-from .const import DOMAIN, PLATFORMS
+from .const import DEFAULT_POLL_TIMES, DOMAIN, PLATFORMS
 from .coordinator import (
     DukeEnergyConfigEntry,
     DukeEnergyCoordinator,
@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 # address contains "•" and does not match.
 _EMAIL_TITLE = re.compile(r"[^\s()@•]+@[^\s()@•]+")
 
+
+# v2.3.0 stored all three daily poll times; later versions store two.
+_V2_3_POLL_COUNT = 3
 
 # Set up from config entries only; there is no YAML configuration.
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -116,6 +119,24 @@ async def async_migrate_entry(
         if _EMAIL_TITLE.fullmatch(title) and (masked := mask_email(title)):
             title = masked
         hass.config_entries.async_update_entry(entry, title=title, minor_version=2)
+
+    if entry.version == 2 and entry.minor_version < 3:  # noqa: PLR2004
+        # minor_version 3: the day's last poll is fixed (FINAL_POLL_TIME), so
+        # v2.3.0's three chosen times keep the first two. Those of any three
+        # it accepted are a valid pair; the default isn't stored.
+        options = dict(entry.options)
+        times = options.get("poll_times")
+        if (
+            isinstance(times, list)
+            and len(times) == _V2_3_POLL_COUNT
+            and all(isinstance(value, str) for value in times)
+        ):
+            chosen = sorted(times)[:2]
+            if tuple(chosen) == DEFAULT_POLL_TIMES:
+                del options["poll_times"]
+            else:
+                options["poll_times"] = chosen
+        hass.config_entries.async_update_entry(entry, options=options, minor_version=3)
 
     return True
 

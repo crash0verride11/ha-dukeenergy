@@ -64,11 +64,10 @@
         "sections": {
           "poll_schedule": {
             "name": "Poll schedule",
-            "description": "Choose three times (ET) to check yesterday's usage, at least 2 hours apart. Once yesterday's usage arrives, the rest of that day's checks are skipped. The Next scheduled update sensor shows the next check.",
+            "description": "Choose two times (ET) to check yesterday's usage, at least 2 hours apart. A final check at 22:00 catches a late usage data. Once yesterday's usage arrives, the rest of that day's checks are skipped. The Next scheduled update sensor shows the next check.",
             "data": {
               "first_poll": "First check base",
-              "second_poll": "Second check base",
-              "third_poll": "Third check base"
+              "second_poll": "Second check base"
             }
           },
           "cost_tracking": {
@@ -110,7 +109,7 @@
       "invalid_price": "The static price must be a positive number.",
       "cost_rebuild_failed": "Your cost settings were saved, but historical costs could not be rebuilt. Check that each price entity is available, then try again, or save without backfill.",
       "cost_rebuild_not_loaded": "Your cost settings were saved, but historical costs could not be rebuilt because Duke Energy was not running (for example, while it reloads). Try again once it has loaded, or save without backfill.",
-      "poll_times_too_close": "Choose three different times at least 2 hours apart."
+      "poll_times_too_close": "Choose two different times at least 2 hours apart."
     },
     "abort": {
       "no_meters": "No supported electric or gas meters were found for this account.",

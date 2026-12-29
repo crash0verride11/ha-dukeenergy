@@ -120,7 +120,7 @@ async def test_setup_entry_raises_on_missing_token(
     entry = MockConfigEntry(
         domain=DOMAIN,
         version=2,
-        minor_version=2,
+        minor_version=3,
         data={},  # no "token" key
     )
     entry.add_to_hass(hass)
@@ -186,7 +186,7 @@ async def test_migrate_v1_entry_clears_data_for_reauth(
     assert await async_migrate_entry(hass, entry) is True
 
     assert entry.version == 2
-    assert entry.minor_version == 2
+    assert entry.minor_version == 3
     assert entry.title == "al•••er@ex•••.com"
     assert entry.data == {}
     with pytest.raises(ConfigEntryAuthFailed):
@@ -226,10 +226,45 @@ async def test_migrate_v2_1_entry_masks_email_title(
 
     assert await async_migrate_entry(hass, entry) is True
 
-    assert entry.minor_version == 2
+    assert entry.minor_version == 3
     assert entry.title == expected
     assert entry.data == mock_config_entry.data
     assert entry.options == {"cost_meters": {}}
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        (["20:00", "06:00", "16:00"], {"poll_times": ["06:00", "16:00"]}),
+        # The first two are the default, which isn't stored.
+        (["20:00", "14:00", "09:00"], {}),
+        # Already two, or hand-edited: left for the coordinator to judge.
+        (["06:00", "16:00"], {"poll_times": ["06:00", "16:00"]}),
+        (["06:00", "16:00", 5], {"poll_times": ["06:00", "16:00", 5]}),
+    ],
+    ids=["three", "three-default", "two", "invalid"],
+)
+async def test_migrate_v2_2_entry_keeps_two_poll_times(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    stored: list[object],
+    expected: dict[str, object],
+) -> None:
+    """Minor version 3 keeps the first two of v2.3.0's three poll times."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=mock_config_entry.title,
+        version=2,
+        minor_version=2,
+        data=dict(mock_config_entry.data),
+        options={"cost_meters": {}, "poll_times": stored},
+    )
+    entry.add_to_hass(hass)
+
+    assert await async_migrate_entry(hass, entry) is True
+
+    assert entry.minor_version == 3
+    assert entry.options == {"cost_meters": {}, **expected}
 
 
 @pytest.mark.parametrize(
@@ -370,7 +405,7 @@ async def test_remove_entry_keeps_statistics_while_another_login_remains(
         unique_id="other-user-id",
         title="ot•••@ex•••.com",
         version=2,
-        minor_version=2,
+        minor_version=3,
         data=dict(mock_config_entry.data),
     )
     second_entry.add_to_hass(hass)

@@ -130,7 +130,7 @@ class DukeEnergyOAuth2FlowHandler(
     """
 
     VERSION = 2
-    MINOR_VERSION = 2
+    MINOR_VERSION = 3
 
     DOMAIN = DOMAIN
 
@@ -314,8 +314,9 @@ _POLL_SCHEDULE = "poll_schedule"
 _COST_TRACKING = "cost_tracking"
 _SAVE = "save"
 
-# Fields of the poll schedule section, one per daily slot.
-_POLL_TIME_FIELDS = ("first_poll", "second_poll", "third_poll")
+# Fields of the poll schedule section, one per chosen time. The day's last
+# poll, FINAL_POLL_TIME, isn't offered.
+_POLL_TIME_FIELDS = ("first_poll", "second_poll")
 
 
 def _is_tracked(cost_config: dict[str, Any]) -> bool:
@@ -327,11 +328,11 @@ class DukeEnergyOptionsFlow(OptionsFlow):
     """
     Handle per-meter cost tracking and poll schedule options.
 
-    The first form has two sections. Poll schedule holds the three daily poll
-    times. Cost tracking lists each supported meter; picking one opens a
-    sub-step where its cost source is set to ``sensor`` (price from a sensor's
-    statistics/state), ``static`` (a fixed rate), or ``off`` (no cost
-    tracking). Choosing "Save" writes the per-meter configuration to
+    The first form has two sections. Poll schedule holds the two daily poll
+    times the user chooses. Cost tracking lists each supported meter; picking
+    one opens a sub-step where its cost source is set to ``sensor`` (price
+    from a sensor's statistics/state), ``static`` (a fixed rate), or ``off``
+    (no cost tracking). Choosing "Save" writes the per-meter configuration to
     ``cost_meters`` and the poll times to ``poll_times`` and, if requested,
     rebuilds historical cost from the stored consumption.
     """
