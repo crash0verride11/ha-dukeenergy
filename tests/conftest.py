@@ -93,7 +93,7 @@ def mock_setup_entry() -> Generator[AsyncMock]:
     """Prevent real async_setup_entry from running in config-flow tests."""
     with patch(
         "custom_components.duke_energy.async_setup_entry",
-        return_value=True,
+        return_value=None,
     ) as mock_setup_entry:
         yield mock_setup_entry
 

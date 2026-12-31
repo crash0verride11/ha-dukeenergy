@@ -59,7 +59,7 @@ async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -> None:
     """Set up Duke Energy from a config entry."""
     # Check if this is an old entry that needs reauth
     if not entry.data.get("token"):
@@ -98,12 +98,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -
         hass, coordinator.async_refresh(), name="duke_energy_first_refresh"
     )
 
-    return True
-
 
 async def async_migrate_entry(
     hass: HomeAssistant, entry: DukeEnergyConfigEntry
-) -> bool:
+) -> None:
     """Migrate an older config entry to the current version."""
     if entry.version == 1:
         # Cannot migrate the sign-in: clearing the data makes setup start reauth.
@@ -138,12 +136,10 @@ async def async_migrate_entry(
                 options["poll_times"] = chosen
         hass.config_entries.async_update_entry(entry, options=options, minor_version=3)
 
-    return True
 
-
-async def async_unload_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -> None:
     """Unload a config entry."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
 
 
 async def async_remove_config_entry_device(

@@ -61,7 +61,7 @@ async def test_setup_entry(
     mock_config_entry: MockConfigEntry,
     mock_recorder: object,
 ) -> None:
-    """async_setup_entry wires auth → client → coordinator and returns True."""
+    """async_setup_entry wires auth → client → coordinator."""
     mock_config_entry.add_to_hass(hass)
     mock_config_entry.mock_state(hass, ConfigEntryState.SETUP_IN_PROGRESS)
 
@@ -92,10 +92,8 @@ async def test_setup_entry(
         # Forwarding the sensor platform requires the setup lock, which the
         # config entries manager holds during a real setup.
         async with mock_config_entry.setup_lock:
-            result = await async_setup_entry(hass, mock_config_entry)
+            await async_setup_entry(hass, mock_config_entry)
         await hass.async_block_till_done(wait_background_tasks=True)
-
-    assert result is True
 
     # Setup blocks only on discovery; the first refresh runs in the background.
     mock_discover.assert_awaited_once()
@@ -183,7 +181,7 @@ async def test_migrate_v1_entry_clears_data_for_reauth(
     )
     entry.add_to_hass(hass)
 
-    assert await async_migrate_entry(hass, entry) is True
+    await async_migrate_entry(hass, entry)
 
     assert entry.version == 2
     assert entry.minor_version == 3
@@ -224,7 +222,7 @@ async def test_migrate_v2_1_entry_masks_email_title(
     )
     entry.add_to_hass(hass)
 
-    assert await async_migrate_entry(hass, entry) is True
+    await async_migrate_entry(hass, entry)
 
     assert entry.minor_version == 3
     assert entry.title == expected
@@ -261,7 +259,7 @@ async def test_migrate_v2_2_entry_keeps_two_poll_times(
     )
     entry.add_to_hass(hass)
 
-    assert await async_migrate_entry(hass, entry) is True
+    await async_migrate_entry(hass, entry)
 
     assert entry.minor_version == 3
     assert entry.options == {"cost_meters": {}, **expected}
