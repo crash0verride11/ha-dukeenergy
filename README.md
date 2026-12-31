@@ -109,20 +109,30 @@ Keep the setup form open until you submit the URL. Treat that URL as a sign-in c
 
 ## Configuration
 
-### Per meter cost statistics
+### Per meter cost statistics (usage)
 
 For external statistics, such as those the integration makes, Home Assistant only allows adding a running total of costs to the Energy dashboard. I've added a configuration window, available after setup, to select an entity tracking price or static price that the integration can use to calculate a running total cost statistic for you.
 
 #### Setup
 
-- On the integration page click the gear icon to open the configuration window
-- Select each meter you want to track and select a price source
-- Select `Save and apply`
+- On the integration page click the gear icon on the entry to open the configuration window
+- Open the `Cost Tracking` section and select the meter you want to configure cost tracking for
+- Click `Submit` and select a price source
+- After configuring, select `Save and apply`
 - Backfilling historical data
     - Enabling recalculates cost for all stored usage of enabled meters, with a waiting screen, no reload needed. Usage before your price sensor's first recorded price gets the earliest price. A static price (or a `number`/`input_number`) reprices everything at the current rate, replacing any earlier rates
     - Disabled keeps existing costs. New costs are filled in as far back as your price sensor's history goes, or from the start of the current bill cycle (up to 30 days) with a static price
 - Turning a meter's cost off keeps its history. Turning it back on fills the gap from a price sensor's history, or picks up at the current bill cycle with a static price
 - If your price sensor is unavailable for a while, costs catch up once it's back
+
+### Fixed costs
+
+Cost statistics only cover usage. For costs that don't depend on usage, such as Duke's delivery riders, generation charges, or fees use the Energy dashboard's own fixed costs (Home Assistant 2027.1 or later). They're added to the usage costs in the dashboard's totals.
+
+- Go to **Settings** > **Dashboards** > **Energy**, open the **Electricity** or **Gas** tab > click the edit **Pencil** and select **Add fixed cost**. The option appears once the tab has a grid connection or gas source
+- The full amount is added at the start of each period, and a month is a calendar month, not your bill cycle. To spread a monthly cost out, enter it as a daily amount (monthly amount × 12 ÷ 365)
+- Fixed costs start with the current period. Past months aren't filled in
+- If your price per kWh or CCF already includes fixed costs, take them out first, or they're counted twice
 
 ## FAQ
 
