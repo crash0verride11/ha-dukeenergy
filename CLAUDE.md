@@ -107,7 +107,7 @@ Or without a project venv (ephemeral):
 uvx --python 3.14 --with "pytest-homeassistant==2026.12.2" --with "freezegun>=1.5" --with "PyJWT>=2.8" --with "aiodukeenergy-co==1.5.5" pytest tests/
 ```
 
-Each `pytest-homeassistant` release pins the HA release of the same version, so the dev group's pin chooses the HA the tests run against (bump it and this command together). Its releases start at 2026.11, so tests run on a newer HA than the 2026.10 minimum.
+Each `pytest-homeassistant` release pins the HA release of the same version, so the dev group's pin chooses the HA the tests run against (bump it and this command together). It matches the minimum HA, so tests catch use of anything newer.
 
 Key fixtures (`tests/conftest.py`):
 - `cancel_poll_timers` (autouse) — cancels the poll timers coordinators leave pending when a test ends, which the plugin otherwise fails as lingering timers (most tests never load the entry, so no unload cancels them).
@@ -122,7 +122,7 @@ Key mocking notes:
 
 ## Key constraints
 
-- Minimum Home Assistant is 2026.10.0 (`hacs.json`), which needs Python 3.14.2. The OAuth2 error handling above depends on 2026.10.
+- Minimum Home Assistant is 2026.12.2 (`hacs.json`, matched by `requirements.txt`), which needs Python 3.14.2. It is the first release that replaces the vulnerable `orjson` with `meteorjson`. The OAuth2 error handling above depends on 2026.10.
 
 - All service areas are `America/New_York`. If Duke Energy ever expands, timezone detection by service address would be needed.
 - Duke Energy hourly data is available up to ~3 years back; `_async_get_energy_usage` fetches in 30-day windows walking backward.
