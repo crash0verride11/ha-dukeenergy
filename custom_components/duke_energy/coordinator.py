@@ -49,6 +49,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     DEFAULT_POLL_TIMES,
     DOMAIN,
+    FINAL_POLL_TIME,
     POLL_TIME_CHOICES,
     SERVICE_TYPES,
     STATUS_COMPLETE,
@@ -88,10 +89,11 @@ def _describe_request_error(err: BaseException) -> str:
 
 
 # Duke Energy data is typically available by 8am ET.
-# Check at three daily slots in ET (9am, 2pm and 7pm unless the options set
-# others), each shifted by a per-user per-day random offset in [-1hr, +1hr]
-# derived from the config entry ID and date. Using the same offset for all
-# three slots keeps their spacing intact while distributing load across users.
+# Check at three daily slots in ET: two chosen in the options (9am and 2pm by
+# default), then FINAL_POLL_TIME (10pm). Each is shifted by a per-user per-day
+# random offset in [-1hr, +1hr] derived from the config entry ID and date.
+# Using the same offset for all three slots keeps their spacing intact while
+# distributing load across users.
 # All of Duke Energy Service Areas are currently in America/New_York timezone
 # May need to re-think this if that ever changes and determine timezone based
 # on the service address somehow.
@@ -100,21 +102,23 @@ def _describe_request_error(err: BaseException) -> str:
 # event loop (the reason dt_util.async_get_time_zone exists).
 _DUKE_TZ = ZoneInfo("America/New_York")
 _OFFSET_WINDOW = timedelta(hours=1)
-_POLL_SLOT_COUNT = 3
+# Poll times the user chooses; FINAL_POLL_TIME follows them.
+_CHOSEN_POLL_COUNT = 2
 # Slots closer than this would make a retry little more than a repeat.
 _POLL_TIME_MIN_GAP = timedelta(hours=2)
 
 
 def parse_poll_times(values: Iterable[str]) -> tuple[time, ...]:
     """
-    Return the poll slots for "HH:MM" choices, sorted.
+    Return the chosen poll times for "HH:MM" choices, sorted.
 
-    Raises ValueError unless there are exactly three, each one of
-    POLL_TIME_CHOICES, at least _POLL_TIME_MIN_GAP apart.
+    Raises ValueError unless there are exactly two, each one of
+    POLL_TIME_CHOICES, at least _POLL_TIME_MIN_GAP apart. The choices end
+    _POLL_TIME_MIN_GAP before FINAL_POLL_TIME, so it needs no check.
     """
     values = list(values)
-    if len(values) != _POLL_SLOT_COUNT or not set(values) <= set(POLL_TIME_CHOICES):
-        msg = f"poll times must be three of {POLL_TIME_CHOICES}: {values}"
+    if len(values) != _CHOSEN_POLL_COUNT or not set(values) <= set(POLL_TIME_CHOICES):
+        msg = f"poll times must be two of {POLL_TIME_CHOICES}: {values}"
         raise ValueError(msg)
     slots = sorted(time.fromisoformat(value) for value in values)
     day = date.min
@@ -127,13 +131,18 @@ def parse_poll_times(values: Iterable[str]) -> tuple[time, ...]:
 
 
 def poll_times_option(options: Mapping[str, Any]) -> tuple[str, ...]:
-    """Return an entry's poll times, sorted, or the default if unset or invalid."""
+    """
+    Return an entry's chosen poll times, sorted, or the default.
+
+    The default applies when they are unset or invalid. FINAL_POLL_TIME is
+    not included.
+    """
     stored = options.get("poll_times")
     if stored is None:
         return DEFAULT_POLL_TIMES
     try:
         parse_poll_times(stored)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         # Only a hand-edited entry can get here: the options flow validates
         # what it saves.
         _LOGGER.warning(
@@ -258,7 +267,7 @@ def _summary_value(summary: dict[str, Any], period: str, key: str) -> float | No
     value = (summary.get(period) or {}).get(key)
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -442,7 +451,10 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
         """
         base_times = [
             time.fromisoformat(value)
-            for value in poll_times_option(self.config_entry.options)
+            for value in (
+                *poll_times_option(self.config_entry.options),
+                FINAL_POLL_TIME,
+            )
         ]
         day = now.date()
         while True:
@@ -1446,7 +1458,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             return None
         try:
             price = float(state.state)
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             return None
         # "inf" and "nan" parse cleanly but would poison every cost stat
         # derived from them.

@@ -10,7 +10,7 @@ A custom component to sync Duke Energy gas and electric usage, costs, and billin
 - **Temperature**: the daily average temperature reported by meters for each Duke account.
 - **Account device**: Update progress (`Status`), the last poll time (`Last updated`), the next poll time (`Next scheduled update`), `Bill balance`, `Bill due date`, `Bill status`, `Cost last bill cycle` and `Cost this time last year`.
 - **Meter devices**: `Last changed`, `Usage this bill cycle`, `Usage last bill cycle` and `Usage this time last year`.
-- **Polling**: up to three updates a day at times you choose, with a random offset per install to reduce simultaneous polling. See [When is new data retrieved?](#when-is-new-data-retrieved).
+- **Polling**: up to three updates a day, two of them at times you choose, with a random offset per install to reduce simultaneous polling. See [When is new data retrieved?](#when-is-new-data-retrieved).
 - **Sign-in**: the OAuth Assist for HA browser extension (Chrome, Firefox, or a Safari build), or a guided manual sign-in without an extension.
 
 ## History
@@ -140,8 +140,8 @@ Once Duke stops reporting a meter (or an account), its device can be deleted fro
 
 ### When is new data retrieved?
 
-#### 09:00, 14:00, and 19:00 Eastern by default
-* Change them under the integration's options → **Poll schedule**: any three whole hours from 06:00 to 22:00 Eastern, at least 2 hours apart
+#### 09:00, 14:00, and 22:00 Eastern by default
+* Change the first two under the integration's options → **Poll schedule**: any two whole hours from 06:00 to 20:00 Eastern, at least 2 hours apart. The 22:00 check can't be changed: it's the last try for a late upload
 * +/- a random interval up to 1 hour
   * The integration SHA-256 hashes "{entry_id}:{YYYY-MM-DD}", takes the first 8 hex chars as an integer, maps it into [-1hr, +1hr] in milliseconds, and stores it as a timedelta.
 * Stops polling after data retrieved successfully for all meters

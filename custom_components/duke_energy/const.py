@@ -65,12 +65,15 @@ STATUS_COMPLETE = "complete"
 STATUS_FAILED = "failed"
 STATUS_OPTIONS = [STATUS_FETCHING, STATUS_RECORDING, STATUS_COMPLETE, STATUS_FAILED]
 
-# Poll schedule, stored in entry.options["poll_times"] as sorted "HH:MM"
-# strings in Eastern time (see coordinator.parse_poll_times). Each day all
-# three move by the same random offset of up to 1 hour either way, so the
-# choices land polls between 05:00 and 23:00 ET. Absent means the default.
-POLL_TIME_CHOICES = tuple(f"{hour:02d}:00" for hour in range(6, 23))
-DEFAULT_POLL_TIMES = ("09:00", "14:00", "19:00")
+# Poll schedule: two chosen times, stored in entry.options["poll_times"] as
+# sorted "HH:MM" strings in Eastern time (see coordinator.parse_poll_times),
+# then FINAL_POLL_TIME, which can't be changed and catches a late upload.
+# Choices end 2 hours before it. Each day all three move by the same random
+# offset of up to 1 hour either way, so polls land between 05:00 and 23:00
+# ET. Absent means the default.
+POLL_TIME_CHOICES = tuple(f"{hour:02d}:00" for hour in range(6, 21))
+DEFAULT_POLL_TIMES = ("09:00", "14:00")
+FINAL_POLL_TIME = "22:00"
 
 # Auth0 OAuth2 configuration for Duke Energy
 OAUTH2_AUTHORIZE = "https://login.duke-energy.com/authorize"

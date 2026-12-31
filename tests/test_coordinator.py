@@ -1039,8 +1039,8 @@ async def test_history_rejected_token_starts_reauth_without_partial_import(
         (datetime(2026, 6, 15, 10, tzinfo=_ET), 14, date(2026, 6, 16)),
         # Nothing for yesterday yet: retry at today's next slot.
         (datetime(2026, 6, 15, 6, tzinfo=_ET), 12, date(2026, 6, 15)),
-        # Nothing for yesterday, but today's last slot has passed.
-        (datetime(2026, 6, 15, 21, 30, tzinfo=_ET), 12, date(2026, 6, 16)),
+        # Nothing for yesterday, and even the latest last slot (22:00 + 1h) has passed.
+        (datetime(2026, 6, 15, 23, 30, tzinfo=_ET), 12, date(2026, 6, 16)),
     ],
     ids=["success", "retry-today", "retry-tomorrow"],
 )
@@ -1054,7 +1054,7 @@ async def test_schedule_next_check(
     reading_day: int,
     expected_day: date,
 ) -> None:
-    """The next poll lands within ±1h of the next 9am/2pm/7pm ET slot."""
+    """The next poll lands within ±1h of the next 9am/2pm/10pm ET slot."""
     freezer.move_to(now)
     mock_config_entry.add_to_hass(hass)
     reading = datetime(2026, 6, reading_day, 1, tzinfo=_ET)
@@ -1073,7 +1073,7 @@ async def test_schedule_next_check(
     assert any(
         abs(next_poll - datetime.combine(expected_day, slot, tzinfo=_ET))
         <= timedelta(hours=1)
-        for slot in (time(9), time(14), time(19))
+        for slot in (time(9), time(14), time(22))
     )
 
 
@@ -1109,9 +1109,9 @@ async def test_retry_slots_share_the_daily_offset(
 @pytest.mark.parametrize(
     ("values", "expected"),
     [
-        (["09:00", "14:00", "19:00"], (time(9), time(14), time(19))),
-        # Sorted, and slots exactly 2 hours apart are allowed.
-        (["22:00", "06:00", "08:00"], (time(6), time(8), time(22))),
+        (["09:00", "14:00"], (time(9), time(14))),
+        # Sorted, and times exactly 2 hours apart are allowed.
+        (["20:00", "18:00"], (time(18), time(20))),
     ],
 )
 def test_parse_poll_times(values: list[str], expected: tuple[time, ...]) -> None:
@@ -1122,13 +1122,13 @@ def test_parse_poll_times(values: list[str], expected: tuple[time, ...]) -> None
 @pytest.mark.parametrize(
     "values",
     [
-        ["06:00", "07:00", "12:00"],  # under 2 hours apart
-        ["06:00", "06:00", "12:00"],  # duplicate
-        ["05:00", "12:00", "18:00"],  # before the earliest choice
-        ["06:00", "12:00", "23:00"],  # after the latest choice
-        ["06:30", "12:00", "18:00"],  # not on the hour
-        ["06:00", "12:00"],  # too few
-        ["06:00", "10:00", "14:00", "18:00"],  # too many
+        ["06:00", "07:00"],  # under 2 hours apart
+        ["06:00", "06:00"],  # duplicate
+        ["05:00", "12:00"],  # before the earliest choice
+        ["06:00", "21:00"],  # after the latest choice, too close to 22:00
+        ["06:30", "12:00"],  # not on the hour
+        ["06:00"],  # too few
+        ["06:00", "10:00", "14:00"],  # too many: the third is fixed
     ],
 )
 def test_parse_poll_times_rejects(values: list[str]) -> None:
@@ -1153,6 +1153,11 @@ def _fix_offset(monkeypatch: pytest.MonkeyPatch, offset: timedelta) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("hour", "expected"),
+    [(11, time(15, 30)), (17, time(21, 30))],
+    ids=["chosen-slot", "final-slot"],
+)
 async def test_schedule_uses_configured_poll_times(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
@@ -1160,24 +1165,28 @@ async def test_schedule_uses_configured_poll_times(
     stats_store: StatsStore,
     freezer: FrozenDateTimeFactory,
     monkeypatch: pytest.MonkeyPatch,
+    hour: int,
+    expected: time,
 ) -> None:
-    """A poll without yesterday's reading retries at the next configured slot."""
+    """A poll without yesterday's reading retries at the next slot, then 10pm."""
     _fix_offset(monkeypatch, timedelta(minutes=-30))
-    freezer.move_to(datetime(2026, 6, 15, 11, tzinfo=_ET))
+    freezer.move_to(datetime(2026, 6, 15, hour, tzinfo=_ET))
     mock_config_entry.add_to_hass(hass)
-    _set_poll_times(hass, mock_config_entry, ["08:00", "06:00", "16:00"])
+    _set_poll_times(hass, mock_config_entry, ["16:00", "06:00"])
     coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
 
     await coordinator.async_refresh()
     await hass.async_block_till_done()
 
-    assert coordinator.next_poll_time == datetime(2026, 6, 15, 15, 30, tzinfo=_ET)
+    assert coordinator.next_poll_time == datetime.combine(
+        date(2026, 6, 15), expected, tzinfo=_ET
+    )
 
 
 @pytest.mark.parametrize(
     "poll_times",
-    [["06:00", "07:00", "12:00"], "09:00", 5],
-    ids=["too-close", "string", "number"],
+    [["06:00", "07:00"], ["06:00", "07:00", "12:00"], "09:00", 5],
+    ids=["too-close", "three", "string", "number"],
 )
 async def test_invalid_stored_poll_times_use_default(
     hass: HomeAssistant,
@@ -1189,7 +1198,7 @@ async def test_invalid_stored_poll_times_use_default(
     caplog: pytest.LogCaptureFixture,
     poll_times: object,
 ) -> None:
-    """A hand-edited, invalid schedule falls back to 9am/2pm/7pm."""
+    """A hand-edited, invalid schedule falls back to 9am/2pm."""
     _fix_offset(monkeypatch, timedelta(0))
     freezer.move_to(datetime(2026, 6, 15, 11, tzinfo=_ET))
     mock_config_entry.add_to_hass(hass)
@@ -1254,7 +1263,7 @@ async def test_reschedule_moves_the_next_poll(
     listener = Mock()
     coordinator.async_add_listener(listener)
 
-    _set_poll_times(hass, mock_config_entry, ["06:00", "12:00", "18:00"])
+    _set_poll_times(hass, mock_config_entry, ["06:00", "12:00"])
     coordinator.async_reschedule()
 
     assert coordinator.next_poll_time == datetime(2026, 6, 15, 12, tzinfo=_ET)
@@ -1292,12 +1301,12 @@ async def test_reschedule_after_success_skips_the_rest_of_the_day(
     await hass.async_block_till_done()
     assert coordinator.next_poll_time == datetime(2026, 6, 16, 9, tzinfo=_ET)
 
-    # All three new slots are still ahead today.
-    _set_poll_times(hass, mock_config_entry, ["12:00", "16:00", "20:00"])
+    # Both new slots and the final one are still ahead today.
+    _set_poll_times(hass, mock_config_entry, ["12:00", "16:00"])
     coordinator.async_reschedule()
 
     assert coordinator.next_poll_time == datetime(2026, 6, 16, 12, tzinfo=_ET)
-    for hour in (12, 16, 20):
+    for hour in (12, 16, 22):
         freezer.move_to(datetime(2026, 6, 15, hour, 0, 1, tzinfo=_ET))
         async_fire_time_changed(hass)
         await hass.async_block_till_done(wait_background_tasks=True)
