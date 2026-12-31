@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import time
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
 import jwt
 import pytest
-from aiohttp import ClientResponseError
 from homeassistant.helpers.config_entry_oauth2_flow import (
     LocalOAuth2ImplementationWithPkce,
 )
@@ -16,7 +15,6 @@ from homeassistant.helpers.config_entry_oauth2_flow import (
 from custom_components.duke_energy.oauth import (
     DukeEnergyOAuth2Implementation,
     InvalidIdTokenError,
-    is_rejected_refresh,
 )
 
 from .conftest import _make_id_token
@@ -103,7 +101,7 @@ async def test_initial_token_expires_with_id_token(hass: HomeAssistant) -> None:
 async def test_unusable_id_token_raises(
     hass: HomeAssistant, id_token: str | None
 ) -> None:
-    """An id_token that cannot set the expiry raises ValueError (setup → reauth)."""
+    """An id_token that cannot set the expiry is an auth failure (setup → reauth)."""
     implementation = DukeEnergyOAuth2Implementation(hass)
 
     with (
@@ -113,7 +111,7 @@ async def test_unusable_id_token_raises(
             new_callable=AsyncMock,
             return_value=_auth0_token(id_token),
         ),
-        pytest.raises(ValueError, match="id_token"),
+        pytest.raises(InvalidIdTokenError, match="id_token"),
     ):
         await implementation.async_refresh_token(_auth0_token(None))
 
@@ -146,22 +144,3 @@ async def test_nonce_fixed_per_sign_in(hass: HomeAssistant) -> None:
 
     assert implementation.extra_authorize_data["nonce"] == first
     assert DukeEnergyOAuth2Implementation(hass).extra_authorize_data["nonce"] != first
-
-
-@pytest.mark.parametrize(
-    ("status", "rejected"),
-    [
-        (400, True),
-        (401, True),
-        (403, True),
-        (408, False),
-        (429, False),
-        (500, False),
-        (503, False),
-    ],
-)
-def test_is_rejected_refresh(status: int, rejected: bool) -> None:
-    """A 4xx means reauth, except 408/429 (busy); a 5xx is worth retrying."""
-    err = ClientResponseError(Mock(), (), status=status)
-
-    assert is_rejected_refresh(err) is rejected

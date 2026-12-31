@@ -2,13 +2,13 @@
 
 import asyncio
 from datetime import date, datetime, time, timedelta
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
 import pytest
 from aiodukeenergy_co import DukeEnergyAuthError, DukeEnergyBlockedError
 from aiohttp import ClientConnectorError, ClientResponseError
-from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import (
     StatisticData,
@@ -21,16 +21,15 @@ from homeassistant.components.recorder.statistics import (
 )
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import UnitOfEnergy, UnitOfTemperature, UnitOfVolume
-from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
-from pytest_homeassistant_custom_component.common import (
+from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
-from pytest_homeassistant_custom_component.components.recorder.common import (
+from pytest_homeassistant.components.recorder.common import (
     async_wait_recording_done,
 )
 
@@ -52,6 +51,10 @@ from custom_components.duke_energy.coordinator import (
 )
 
 from .conftest import BILLING_CYCLES_PAYLOAD, StatsStore
+
+if TYPE_CHECKING:
+    from freezegun.api import FrozenDateTimeFactory
+    from homeassistant.core import HomeAssistant
 
 _ET = ZoneInfo("America/New_York")
 _CONSUMPTION_ID = "duke_energy:electric_123_energy_consumption"
@@ -191,7 +194,6 @@ async def test_blocked_request_fails_poll_without_reauth(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """An edge/WAF refusal is a failed poll, not an auth failure: no reauth."""
     mock_config_entry.add_to_hass(hass)
@@ -278,7 +280,6 @@ async def test_auth_error_starts_reauth(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
     mock_api_with_meters: AsyncMock,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """A rejected token is still an auth failure and starts the reauth flow."""
     mock_config_entry.add_to_hass(hass)
@@ -1001,6 +1002,34 @@ async def test_history_outage_fails_poll_without_partial_import(
     assert _CONSUMPTION_ID not in stats_store.data
     # The failed poll still schedules a retry.
     assert coordinator.next_poll_time is not None
+
+
+async def test_history_rejected_token_starts_reauth_without_partial_import(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    stats_store: StatsStore,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """
+    A token rejected mid-backfill is an auth failure, not the end of history.
+
+    api.py turns a rejected OAuth refresh into this error; arriving as the 4xx
+    it also is, it would end the walk and record a partial import.
+    """
+    freezer.move_to(datetime(2026, 6, 15, 6, tzinfo=_ET))
+    mock_config_entry.add_to_hass(hass)
+    _fail_second_history_request(
+        mock_api_with_meters, DukeEnergyAuthError("OAuth refresh was rejected")
+    )
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    # The error that starts reauth (see test_auth_error_starts_reauth).
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+    await hass.async_block_till_done()
+
+    assert _CONSUMPTION_ID not in stats_store.data
 
 
 @pytest.mark.parametrize(

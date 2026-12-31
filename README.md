@@ -28,7 +28,7 @@ Within the last year I've more heavily used AI to work on this integration. I'm 
 <!-- ha-marketplace:exclude-start -->
 ### Add the Integration
 
-Duke Energy is listed in the Home Assistant Marketplace (Home Assistant 2026.11 and later) and in HACS on earlier versions. Search for **Duke Energy** there and install it, or use the button below.
+Duke Energy requires Home Assistant 2026.10 or later. It is listed in the Home Assistant Marketplace (Home Assistant 2026.11 and later) and in HACS on 2026.10. Search for **Duke Energy** there and install it, or use the button below.
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=crash0verride11&repository=ha-dukeenergy&category=integration)
 <!-- ha-marketplace:exclude-end -->

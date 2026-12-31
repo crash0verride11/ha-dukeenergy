@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from aiodukeenergy_co import AbstractDukeEnergyAuth, DukeEnergyAuthError
-from aiohttp import ClientResponseError
+from homeassistant.exceptions import OAuth2TokenRequestReauthError
 
-from .oauth import is_rejected_refresh
+from .oauth import InvalidIdTokenError
 
 if TYPE_CHECKING:
     import aiohttp
@@ -32,18 +32,17 @@ class DukeEnergyAuth(AbstractDukeEnergyAuth):
 
     async def async_get_id_token(self) -> str:
         """Return a valid ID token."""
-        # async_setup_entry makes the same distinction for the initial refresh.
-        # Here it covers refreshes during polling, where only a
-        # DukeEnergyAuthError reaches the coordinator as a reauth trigger; a
-        # busy endpoint or an outage propagates as a failed poll.
+        # During polling only a DukeEnergyAuthError reaches the coordinator as
+        # a reauth trigger. HA's OAuth2 errors are also ClientResponseErrors,
+        # and the history walk reads a 4xx ClientResponseError as the end of
+        # history, so a rejected refresh must not get there as one. A busy
+        # endpoint or an outage propagates as a failed poll.
         try:
             await self._oauth_session.async_ensure_token_valid()
-        except ClientResponseError as err:
-            if is_rejected_refresh(err):
-                msg = "OAuth refresh was rejected"
-                raise DukeEnergyAuthError(msg) from err
-            raise
-        except ValueError as err:
+        except OAuth2TokenRequestReauthError as err:
+            msg = "OAuth refresh was rejected"
+            raise DukeEnergyAuthError(msg) from err
+        except InvalidIdTokenError as err:
             # oauth.py:_adjust_token_expiry — id_token missing or undecodable.
             msg = "OAuth refresh returned an unusable ID token"
             raise DukeEnergyAuthError(msg) from err

@@ -7,13 +7,19 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from aiodukeenergy_co import DukeEnergyAuthError
-from aiohttp import ClientConnectorError, ClientResponseError
+from aiohttp import ClientError, ClientResponseError
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+    OAuth2TokenRequestConnectionError,
+    OAuth2TokenRequestReauthError,
+    OAuth2TokenRequestTransientError,
+)
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.duke_energy import (
     async_migrate_entry,
@@ -25,7 +31,10 @@ from custom_components.duke_energy import (
 from custom_components.duke_energy.api import DukeEnergyAuth
 from custom_components.duke_energy.const import DOMAIN
 from custom_components.duke_energy.coordinator import DukeEnergyCoordinator, MeterInfo
-from custom_components.duke_energy.oauth import DukeEnergyOAuth2Implementation
+from custom_components.duke_energy.oauth import (
+    DukeEnergyOAuth2Implementation,
+    InvalidIdTokenError,
+)
 
 from .conftest import _make_id_token, run_inline
 
@@ -33,11 +42,24 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 
+def _rejected_refresh(status: int = 401) -> OAuth2TokenRequestReauthError:
+    """Return the error HA raises when Auth0 rejects the refresh token."""
+    return OAuth2TokenRequestReauthError(
+        request_info=Mock(), status=status, domain=DOMAIN
+    )
+
+
+def _transient_refresh(status: int) -> OAuth2TokenRequestTransientError:
+    """Return the error HA raises for a busy or failing Auth0 endpoint."""
+    return OAuth2TokenRequestTransientError(
+        request_info=Mock(), status=status, domain=DOMAIN
+    )
+
+
 async def test_setup_entry(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
     mock_recorder: object,
-    auto_enable_custom_integrations: None,
 ) -> None:
     """async_setup_entry wires auth → client → coordinator and returns True."""
     mock_config_entry.add_to_hass(hass)
@@ -121,7 +143,7 @@ async def test_setup_entry_raises_on_token_validation_failure(
         ),
         patch(
             "homeassistant.helpers.config_entry_oauth2_flow.OAuth2Session.async_ensure_token_valid",
-            side_effect=ClientResponseError(Mock(), (), status=401),
+            side_effect=_rejected_refresh(),
         ),
         pytest.raises(ConfigEntryAuthFailed),
     ):
@@ -142,7 +164,7 @@ async def test_setup_entry_unusable_id_token_starts_reauth(
         ),
         patch(
             "homeassistant.helpers.config_entry_oauth2_flow.OAuth2Session.async_ensure_token_valid",
-            side_effect=ValueError("No id_token in token response"),
+            side_effect=InvalidIdTokenError("No id_token in token response"),
         ),
         pytest.raises(ConfigEntryAuthFailed),
     ):
@@ -213,10 +235,12 @@ async def test_migrate_v2_1_entry_masks_email_title(
 @pytest.mark.parametrize(
     "refresh_error",
     [
-        ClientResponseError(Mock(), (), status=503),
-        ClientConnectorError(Mock(), OSError("dns")),
+        _transient_refresh(503),
+        _transient_refresh(429),
+        OAuth2TokenRequestConnectionError(domain=DOMAIN),
+        TimeoutError(),
     ],
-    ids=["auth0_5xx", "network"],
+    ids=["auth0_5xx", "too_many_requests", "network", "timeout"],
 )
 async def test_setup_entry_token_refresh_outage_not_ready(
     hass: HomeAssistant,
@@ -235,61 +259,45 @@ async def test_setup_entry_token_refresh_outage_not_ready(
             "homeassistant.helpers.config_entry_oauth2_flow.OAuth2Session.async_ensure_token_valid",
             side_effect=refresh_error,
         ),
-        pytest.raises(ConfigEntryNotReady),
+        pytest.raises(ConfigEntryNotReady) as exc_info,
     ):
         await async_setup_entry(hass, mock_config_entry)
 
-
-@pytest.mark.parametrize(
-    "status",
-    [408, 429],
-    ids=["request_timeout", "too_many_requests"],
-)
-async def test_setup_entry_token_refresh_busy_not_ready(
-    hass: HomeAssistant,
-    mock_config_entry: MockConfigEntry,
-    status: int,
-) -> None:
-    """A busy Auth0 endpoint retries setup even though 408/429 are 4xx."""
-    mock_config_entry.add_to_hass(hass)
-
-    with (
-        patch(
-            "homeassistant.helpers.config_entry_oauth2_flow.async_get_config_entry_implementation",
-            return_value=AsyncMock(),
-        ),
-        patch(
-            "homeassistant.helpers.config_entry_oauth2_flow.OAuth2Session.async_ensure_token_valid",
-            side_effect=ClientResponseError(Mock(), (), status=status),
-        ),
-        pytest.raises(ConfigEntryNotReady),
-    ):
-        await async_setup_entry(hass, mock_config_entry)
+    assert not isinstance(exc_info.value, ConfigEntryAuthFailed)
 
 
 @pytest.mark.parametrize(
     ("refresh_error", "expected"),
     [
-        (ClientResponseError(Mock(), (), status=401), DukeEnergyAuthError),
-        (ValueError("no id_token"), DukeEnergyAuthError),
-        (ClientResponseError(Mock(), (), status=429), ClientResponseError),
-        (ClientResponseError(Mock(), (), status=503), ClientResponseError),
+        (_rejected_refresh(), DukeEnergyAuthError),
+        (InvalidIdTokenError("no id_token"), DukeEnergyAuthError),
+        (_transient_refresh(429), ClientResponseError),
+        (_transient_refresh(503), ClientResponseError),
+        (OAuth2TokenRequestConnectionError(domain=DOMAIN), ClientError),
     ],
-    ids=["rejected", "unusable_id_token", "too_many_requests", "auth0_5xx"],
+    ids=["rejected", "unusable_id_token", "too_many_requests", "auth0_5xx", "network"],
 )
 async def test_get_id_token_only_flags_rejected_refresh(
     refresh_error: Exception,
     expected: type[Exception],
 ) -> None:
-    """Only a genuinely rejected refresh becomes the error that starts reauth."""
+    """
+    Only a rejected refresh becomes the error that starts reauth.
+
+    The rest reach the coordinator as the aiohttp errors they also are, which
+    fail the poll.
+    """
     oauth_session = Mock()
     oauth_session.token = {"id_token": _make_id_token()}
     oauth_session.async_ensure_token_valid = AsyncMock(side_effect=refresh_error)
 
     auth = DukeEnergyAuth(Mock(), oauth_session)
 
-    with pytest.raises(expected):
+    with pytest.raises(expected) as exc_info:
         await auth.async_get_id_token()
+
+    if expected is not DukeEnergyAuthError:
+        assert exc_info.value is refresh_error
 
 
 async def test_unload_entry_keeps_statistics(
@@ -407,7 +415,6 @@ def _register_device(
 async def test_remove_device_only_when_duke_no_longer_reports_it(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
-    enable_custom_integrations: None,
     identifier: str,
     removable: bool,
 ) -> None:
@@ -429,7 +436,6 @@ async def test_remove_device_only_when_duke_no_longer_reports_it(
 async def test_remove_device_refused_while_not_loaded(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
-    enable_custom_integrations: None,
 ) -> None:
     """With the entry not loaded the current meters are unknown: keep devices."""
     mock_config_entry.add_to_hass(hass)

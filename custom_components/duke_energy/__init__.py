@@ -6,7 +6,6 @@ import re
 from typing import TYPE_CHECKING
 
 from aiodukeenergy_co import DukeEnergy
-from aiohttp import ClientError, ClientResponseError
 from homeassistant.components.recorder import (
     get_instance,  # pyright: ignore[reportPrivateImportUsage]
 )
@@ -26,7 +25,7 @@ from .coordinator import (
     account_device_identifier,
     meter_device_identifier,
 )
-from .oauth import DukeEnergyOAuth2Implementation, is_rejected_refresh
+from .oauth import DukeEnergyOAuth2Implementation
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -71,19 +70,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -
     )
     session = config_entry_oauth2_flow.OAuth2Session(hass, entry, implementation)
 
-    # Only a rejected refresh or an unusable id_token is an auth failure; a
-    # busy endpoint or an outage should retry setup, not prompt reauth.
+    # HA's OAuth2 errors already say what setup should do: a rejected refresh
+    # starts reauth, an outage or busy endpoint retries. So does our
+    # InvalidIdTokenError (a ConfigEntryAuthFailed). HA leaves a bare timeout
+    # alone, so map that one here.
     try:
         await session.async_ensure_token_valid()
-    except ClientResponseError as err:
-        if is_rejected_refresh(err):
-            raise ConfigEntryAuthFailed from err
+    except TimeoutError as err:
         raise ConfigEntryNotReady from err
-    except (ClientError, TimeoutError) as err:
-        raise ConfigEntryNotReady from err
-    except ValueError as err:
-        # oauth.py:_adjust_token_expiry — id_token missing or undecodable.
-        raise ConfigEntryAuthFailed from err
 
     auth = DukeEnergyAuth(aiohttp_client.async_get_clientsession(hass), session)
     client = DukeEnergy(auth)

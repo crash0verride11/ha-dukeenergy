@@ -5,16 +5,15 @@ from __future__ import annotations
 import logging
 import secrets
 import time
-from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 import jwt
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.config_entry_oauth2_flow import (
     LocalOAuth2ImplementationWithPkce,
 )
 
 if TYPE_CHECKING:
-    from aiohttp import ClientResponseError
     from homeassistant.core import HomeAssistant
 
 from .const import (
@@ -30,26 +29,13 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 
-def is_rejected_refresh(err: ClientResponseError) -> bool:
-    """
-    Return whether a failed token refresh means the sign-in is no longer valid.
-
-    A 4xx is Auth0 rejecting the refresh token: reauth. The exceptions are
-    408 and 429, which describe a busy endpoint rather than a bad token; they
-    and a 5xx are worth retrying. Setup and polling both decide by this.
-    """
-    return (
-        HTTPStatus.BAD_REQUEST <= err.status < HTTPStatus.INTERNAL_SERVER_ERROR
-        and err.status not in (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
-    )
-
-
-class InvalidIdTokenError(ValueError):
+class InvalidIdTokenError(ConfigEntryAuthFailed):
     """
     A token response's id_token is missing or unusable.
 
-    A ValueError, so setup and api.py treat it as an auth failure (reauth);
-    the config flow catches it to abort instead of failing unhandled.
+    A ConfigEntryAuthFailed, so setup starts reauth without mapping it, like
+    HA's own OAuth2 errors; api.py turns it into a DukeEnergyAuthError for
+    polling. The config flow catches it to abort instead of failing unhandled.
     """
 
 
