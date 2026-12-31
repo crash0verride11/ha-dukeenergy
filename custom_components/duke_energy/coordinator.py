@@ -43,6 +43,7 @@ from homeassistant.helpers.event import async_track_point_in_time
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
+    UpdateFailedUnreachable,
 )
 from homeassistant.util import dt as dt_util
 
@@ -86,6 +87,23 @@ def _describe_request_error(err: BaseException) -> str:
         return "timed out"
     text = str(err)
     return f"{type(err).__name__}: {text}" if text else type(err).__name__
+
+
+def _request_failed(msg: str, err: BaseException) -> UpdateFailed:
+    """
+    Build the poll failure for a failed request.
+
+    A timeout, network error or 5xx is an outage on Duke's side, which HA logs
+    at info level. Any other response is unexpected and stays an error.
+    """
+    if isinstance(err, ClientResponseError):
+        unreachable = (
+            err.status == HTTPStatus.REQUEST_TIMEOUT
+            or err.status >= HTTPStatus.INTERNAL_SERVER_ERROR
+        )
+    else:
+        unreachable = isinstance(err, (TimeoutError, ClientError))
+    return UpdateFailedUnreachable(msg) if unreachable else UpdateFailed(msg)
 
 
 # Duke Energy data is typically available by 8am ET.
@@ -545,8 +563,15 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                 await self._async_update_costs()
                 return
 
-            with _translate_auth_errors():
-                meters: dict[str, dict[str, Any]] = await self.api.get_meters()
+            try:
+                with _translate_auth_errors():
+                    meters: dict[str, dict[str, Any]] = await self.api.get_meters()
+            except (TimeoutError, ClientError) as err:
+                msg = (
+                    "Duke Energy meter list request failed "
+                    f"({_describe_request_error(err)}); retry on the next poll"
+                )
+                raise _request_failed(msg, err) from err
 
             # The bill cycle, bill amounts and temperature are account-wide,
             # so each account's meters are updated together.
@@ -573,7 +598,16 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
             if supported_meter_count and meters_up_to_date == supported_meter_count:
                 self._last_successful_date = today
 
-        except Exception:
+        except Exception as err:
+            # HA logs only the first of consecutive failures. After an outage,
+            # logged at info level, that would hide a failure worth an error.
+            if (
+                not self.last_update_success
+                and isinstance(self.last_exception, UpdateFailedUnreachable)
+                and isinstance(err, UpdateFailed)
+                and not isinstance(err, UpdateFailedUnreachable)
+            ):
+                _LOGGER.error("Error fetching %s data: %s", self.name, err)  # noqa: TRY400
             self.status = STATUS_FAILED
             # Explicit push: the coordinator skips its end-of-refresh notify
             # on repeated failures, which would strand the sensor on fetching.
@@ -1594,14 +1628,14 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[None]):
                     # A rejected range is how the API reports that no more
                     # data exists: the walk backwards is done.
                     break
-                raise UpdateFailed(
-                    self._history_retry_msg(meter, start_step, end_step, err)
+                raise _request_failed(
+                    self._history_retry_msg(meter, start_step, end_step, err), err
                 ) from err
             except (TimeoutError, ClientError) as err:
                 # An outage says nothing about where history ends. Failing the
                 # poll keeps a partial import from being recorded as complete.
-                raise UpdateFailed(
-                    self._history_retry_msg(meter, start_step, end_step, err)
+                raise _request_failed(
+                    self._history_retry_msg(meter, start_step, end_step, err), err
                 ) from err
 
         _LOGGER.debug("Got %s meter usage reads", len(usage))

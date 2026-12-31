@@ -1,6 +1,7 @@
 """Tests for the Duke Energy coordinator."""
 
 import asyncio
+import logging
 from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
@@ -22,7 +23,10 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import UnitOfEnergy, UnitOfTemperature, UnitOfVolume
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.helpers.update_coordinator import (
+    UpdateFailed,
+    UpdateFailedUnreachable,
+)
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
 from pytest_homeassistant.common import (
@@ -190,6 +194,15 @@ async def test_update(
     assert len(_inserts_for(stats_store, consumption_id)) == 1
 
 
+def _coordinator_log_levels(caplog: pytest.LogCaptureFixture) -> list[int]:
+    """List the levels the coordinator logged at, oldest first."""
+    return [
+        record.levelno
+        for record in caplog.records
+        if record.name == coordinator_module.__name__
+    ]
+
+
 async def test_blocked_request_fails_poll_without_reauth(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
@@ -210,6 +223,62 @@ async def test_blocked_request_fails_poll_without_reauth(
     assert not hass.config_entries.flow.async_progress_by_handler(
         DOMAIN, match_context={"source": SOURCE_REAUTH}
     )
+
+
+@pytest.mark.parametrize(
+    ("error", "level"),
+    [
+        (TimeoutError(), logging.INFO),
+        (ClientConnectorError(Mock(), OSError("dns")), logging.INFO),
+        (ClientResponseError(Mock(), (), status=503), logging.INFO),
+        (ClientResponseError(Mock(), (), status=408), logging.INFO),
+        (ClientResponseError(Mock(), (), status=429), logging.ERROR),
+        (ClientResponseError(Mock(), (), status=403), logging.ERROR),
+        (DukeEnergyBlockedError("blocked"), logging.ERROR),
+    ],
+    ids=["timeout", "network", "5xx", "408", "429", "403", "blocked"],
+)
+async def test_meter_list_failure_log_level(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+    level: int,
+) -> None:
+    """An outage is logged at info level; a refused request stays an error."""
+    caplog.set_level(logging.INFO)
+    mock_config_entry.add_to_hass(hass)
+    mock_api_with_meters.get_meters.side_effect = error
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    await coordinator.async_refresh()
+
+    assert coordinator.status == STATUS_FAILED
+    assert _coordinator_log_levels(caplog) == [level]
+
+
+async def test_refusal_after_outage_is_logged_as_error(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_with_meters: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """HA logs only the first failure in a row, which must not hide a refusal."""
+    caplog.set_level(logging.INFO)
+    mock_config_entry.add_to_hass(hass)
+    coordinator = DukeEnergyCoordinator(hass, mock_api_with_meters, mock_config_entry)
+
+    for error in (
+        TimeoutError(),
+        TimeoutError(),
+        DukeEnergyBlockedError("blocked"),
+        DukeEnergyBlockedError("blocked"),
+    ):
+        mock_api_with_meters.get_meters.side_effect = error
+        await coordinator.async_refresh()
+
+    assert _coordinator_log_levels(caplog) == [logging.INFO, logging.ERROR]
 
 
 def _fail_optional_request(mock_api: AsyncMock, request: str, error: Exception) -> None:
@@ -943,20 +1012,21 @@ async def test_history_rejected_range_ends_backfill(
 
 
 @pytest.mark.parametrize(
-    ("error", "cause"),
+    ("error", "cause", "outage"),
     [
-        (ClientResponseError(Mock(), (), status=401), "(HTTP 401)"),
-        (ClientResponseError(Mock(), (), status=403), "(HTTP 403)"),
-        (ClientResponseError(Mock(), (), status=503), "(HTTP 503)"),
-        (ClientResponseError(Mock(), (), status=429), "(HTTP 429)"),
-        (ClientResponseError(Mock(), (), status=408), "(HTTP 408)"),
-        (TimeoutError(), "(timed out)"),
-        (ClientConnectorError(Mock(), OSError("dns")), "(ClientConnectorError: "),
+        (ClientResponseError(Mock(), (), status=401), "(HTTP 401)", False),
+        (ClientResponseError(Mock(), (), status=403), "(HTTP 403)", False),
+        (ClientResponseError(Mock(), (), status=503), "(HTTP 503)", True),
+        (ClientResponseError(Mock(), (), status=429), "(HTTP 429)", False),
+        (ClientResponseError(Mock(), (), status=408), "(HTTP 408)", True),
+        (TimeoutError(), "(timed out)", True),
+        (ClientConnectorError(Mock(), OSError("dns")), "(ClientConnectorError: ", True),
         (
             DukeEnergyBlockedError(
                 "Duke Energy request to /account/usage/graph blocked: 200 (text/html)"
             ),
             "(Duke Energy request to /account/usage/graph blocked: 200 (text/html))",
+            False,
         ),
     ],
     ids=[
@@ -978,6 +1048,7 @@ async def test_history_outage_fails_poll_without_partial_import(
     freezer: FrozenDateTimeFactory,
     error: Exception,
     cause: str,
+    outage: bool,
 ) -> None:
     """
     An outage mid-backfill fails the poll and writes nothing for the meter.
@@ -995,6 +1066,7 @@ async def test_history_outage_fails_poll_without_partial_import(
 
     assert coordinator.last_update_success is False
     assert isinstance(coordinator.last_exception, UpdateFailed)
+    assert isinstance(coordinator.last_exception, UpdateFailedUnreachable) is outage
     # The coordinator logs only this message, so it must carry the cause.
     assert cause in str(coordinator.last_exception)
     assert "electric history request" in str(coordinator.last_exception)
